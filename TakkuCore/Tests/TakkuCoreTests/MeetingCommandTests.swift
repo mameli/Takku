@@ -49,6 +49,42 @@ struct MeetingCommandTests {
         #expect(result.output.contains("    > **[00:09] Giulia Bianchi (Speaker 1):** Il rilascio è andato bene, nessuna regressione."))
     }
 
+    @Test("search supports --from, --to and --sort date")
+    func searchFiltersAndSort() throws {
+        let root = try fixture.notesFolder()
+        let dailyID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+        try """
+            ---
+            takku_id: \(dailyID.uuidString)
+            date: 2026-11-05T09:00
+            ---
+            %% takku:start %%
+            - Breve aggiornamento sul rilascio.
+            %% takku:end %%
+            """.write(
+                to: root.appending(path: "Meetings/2026-11-05 0900 - Daily.md"),
+                atomically: true,
+                encoding: .utf8
+            )
+        let folder = root.path(percentEncoded: false)
+
+        let byOccurrences = try run(["search", "rilascio"], notesFolder: folder)
+        #expect(byOccurrences.status == 0)
+        #expect(byOccurrences.output.hasPrefix("2026-10-20 10:00 · Retrospettiva sprint 12"))
+
+        let byDate = try run(["search", "rilascio", "--sort", "date"], notesFolder: folder)
+        #expect(byDate.status == 0)
+        #expect(byDate.output.hasPrefix("2026-11-05 09:00 · Daily"))
+
+        let filtered = try run(["search", "rilascio", "--from", "2026-11-01", "--to", "2026-11-10"], notesFolder: folder)
+        #expect(filtered.status == 0)
+        #expect(filtered.output.contains("Daily") && !filtered.output.contains("Retrospettiva"))
+
+        let badSort = try run(["search", "rilascio", "--sort", "title"], notesFolder: folder)
+        #expect(badSort.status == 2)
+        #expect(badSort.error.contains("--sort"))
+    }
+
     @Test("get prints the note and the transcript, or only the note")
     func get() throws {
         let full = try run(["get", fixture.retroID.uuidString]).output

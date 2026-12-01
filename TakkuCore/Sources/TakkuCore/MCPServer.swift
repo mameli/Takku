@@ -83,9 +83,12 @@ public struct MCPServer: Sendable {
         ],
         [
             "name": "search_meetings",
-            "description": "Finds the meetings whose summary, notes or transcript contain every word of the query (case and accents ignored), with the matching lines.",
+            "description": "Finds the meetings whose summary, notes or transcript contain every word of the query (case and accents ignored), with the matching lines. Sorted by occurrences by default; pass sort: \"date\" for the latest updates.",
             "inputSchema": schema([
                 "query": ["type": "string", "description": "Words to look for."],
+                "from": ["type": "string", "description": "Earliest date, YYYY-MM-DD."],
+                "to": ["type": "string", "description": "Latest date, YYYY-MM-DD."],
+                "sort": ["type": "string", "enum": ["occurrences", "date"], "description": "Order of results: \"occurrences\" (default, most mentions first) or \"date\" (newest first)."],
                 "limit": ["type": "integer", "description": "At most this many meetings (default 10)."],
             ], required: ["query"]),
             "annotations": ["readOnlyHint": true],
@@ -145,7 +148,21 @@ public struct MCPServer: Sendable {
             guard let query = arguments["query"] as? String, !query.trimmingCharacters(in: .whitespaces).isEmpty else {
                 return Self.toolResult("The query is empty.", isError: true)
             }
-            let matches = library.search(query).prefix(Self.limit(arguments["limit"], default: 10))
+            let sort: MeetingLibrary.SearchOrder
+            if let rawSort = arguments["sort"] as? String {
+                guard let parsed = MeetingLibrary.SearchOrder(rawValue: rawSort) else {
+                    return Self.toolResult("sort must be \"occurrences\" or \"date\".", isError: true)
+                }
+                sort = parsed
+            } else {
+                sort = .occurrences
+            }
+            let matches = library.search(
+                query,
+                from: arguments["from"] as? String,
+                to: arguments["to"] as? String,
+                sort: sort
+            ).prefix(Self.limit(arguments["limit"], default: 10))
             return Self.toolResult(Self.json(matches.map { match in
                 match.meeting.fields.merging(["occurrences": match.occurrences, "lines": match.lines]) { $1 }
             }))

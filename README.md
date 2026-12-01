@@ -212,7 +212,7 @@ The assistant can list meetings (by date, title, folder or participant), search 
 
 ```sh
 takku list --from 2026-10-01 --query mario     # meetings, newest first, with their ids
-takku search release regression                # meetings containing every word, with the lines
+takku search release regression --sort date    # meetings containing every word, with the lines (default: by occurrences; --from/--to filter by date)
 takku get 11111111-2222-3333-4444-555555555555 --no-transcript
 ```
 

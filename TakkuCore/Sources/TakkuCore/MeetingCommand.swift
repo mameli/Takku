@@ -16,8 +16,9 @@ public struct MeetingCommand: Sendable {
           list [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--query TEXT] [--limit N]
                               meetings, newest first; --query matches title, folder,
                               participants and speakers
-          search WORDS [--limit N]
+          search WORDS [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--sort occurrences|date] [--limit N]
                               meetings whose note or transcript contains every word
+                              (sorted by occurrences by default; --sort date for newest first)
           get ID [--no-transcript]
                               a meeting's note and transcript
           templates           the Summary Templates, the default marked
@@ -146,7 +147,12 @@ public struct MeetingCommand: Sendable {
                 .prefix(MCPServer.limit(options.limit, default: 30))
             output(options.json ? MCPServer.json(meetings.map(\.fields)) : meetings.map(Self.line).joined(separator: "\n\n"))
         case "search":
-            let matches = library.search(options.words.joined(separator: " "))
+            let matches = library.search(
+                options.words.joined(separator: " "),
+                from: options.from,
+                to: options.to,
+                sort: options.sort
+            )
                 .prefix(MCPServer.limit(options.limit, default: 10))
             if options.json {
                 output(MCPServer.json(matches.map { match in
@@ -234,6 +240,7 @@ public struct MeetingCommand: Sendable {
         var from: String?
         var to: String?
         var query: String?
+        var sort: MeetingLibrary.SearchOrder = .occurrences
         var limit: Int?
         var includeTranscript = true
         var template: String?
@@ -248,7 +255,7 @@ public struct MeetingCommand: Sendable {
         init(_ arguments: [String], command: String) throws {
             let valued: Set<String> = switch command {
             case "list": ["--notes-folder", "--from", "--to", "--query", "--limit"]
-            case "search": ["--notes-folder", "--limit"]
+            case "search": ["--notes-folder", "--from", "--to", "--sort", "--limit"]
             case "get", "mcp": ["--notes-folder"]
             case "import": ["--template", "--profile", "--title", "--folder", "--notes", "--language"]
             case "regenerate": ["--template", "--profile"]
@@ -282,6 +289,11 @@ public struct MeetingCommand: Sendable {
                         }
                         if argument == "--from" { from = value } else { to = value }
                     case "--query": query = value
+                    case "--sort":
+                        guard let parsed = MeetingLibrary.SearchOrder(rawValue: value.lowercased()) else {
+                            throw Failure(message: "--sort takes occurrences or date.")
+                        }
+                        sort = parsed
                     case "--template": template = value
                     case "--profile": profile = value
                     case "--title":

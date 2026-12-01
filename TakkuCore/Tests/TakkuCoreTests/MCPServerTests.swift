@@ -136,6 +136,43 @@ struct MCPServerTests {
         #expect(library.search("rilascio inesistente").isEmpty)
     }
 
+    @Test("search_meetings filters by date and sorts by occurrences or date")
+    func searchFilteredAndSorted() throws {
+        let root = try notesFolder()
+        let dailyID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+        try """
+            ---
+            takku_id: \(dailyID.uuidString)
+            date: 2026-11-05T09:00
+            ---
+            %% takku:start %%
+            - Breve aggiornamento sul rilascio.
+            %% takku:end %%
+            """.write(
+                to: root.appending(path: "Meetings/2026-11-05 0900 - Daily.md"),
+                atomically: true,
+                encoding: .utf8
+            )
+        let library = MeetingLibrary(notesFolder: root)
+        let server = MCPServer(library: library, version: "1.14.0")
+
+        #expect(library.search("rilascio", sort: .occurrences).map(\.meeting.id) == [retroID, dailyID])
+        #expect(library.search("rilascio", sort: .date).map(\.meeting.id) == [dailyID, retroID])
+        #expect(library.search("rilascio", from: "2026-11-01").map(\.meeting.id) == [dailyID])
+        #expect(library.search("rilascio", to: "2026-10-31").map(\.meeting.id) == [retroID])
+
+        let byDate = try call(server, "search_meetings", ["query": "rilascio", "sort": "date"])
+        let parsed = try #require(try JSONSerialization.jsonObject(with: Data(byDate.text.utf8)) as? [[String: Any]])
+        #expect(!byDate.isError)
+        #expect(parsed.compactMap { $0["id"] as? String } == [dailyID.uuidString, retroID.uuidString])
+
+        let filtered = try call(server, "search_meetings", ["query": "rilascio", "from": "2026-11-01", "to": "2026-11-10"])
+        let filteredParsed = try #require(try JSONSerialization.jsonObject(with: Data(filtered.text.utf8)) as? [[String: Any]])
+        #expect(filteredParsed.compactMap { $0["id"] as? String } == [dailyID.uuidString])
+
+        #expect(try call(server, "search_meetings", ["query": "rilascio", "sort": "invalid"]).isError)
+    }
+
     @Test("get_meeting reads the note and the transcript; a wrong id is an error")
     func get() throws {
         let server = try server()

@@ -31,6 +31,14 @@ public struct MeetingLibrary: Sendable {
         public let occurrences: Int
     }
 
+    /// How `search` orders the meetings that matched.
+    public enum SearchOrder: String, Sendable, CaseIterable {
+        /// Most occurrences of the query words first (newest first on a tie).
+        case occurrences
+        /// Newest meetings first (most occurrences first on a tie).
+        case date
+    }
+
     public let notesFolder: URL
     public let meetingsFolder: URL
     /// The folders outside `Meetings/` with imported notes, as the app remembers them.
@@ -114,12 +122,19 @@ public struct MeetingLibrary: Sendable {
         meetings().first { $0.id == id }
     }
 
-    /// The Meetings whose note or Transcript contains every word of `query`, ignoring case and
-    /// accents, most occurrences first; for each, up to `linesPerMeeting` lines with a word.
-    public func search(_ query: String, linesPerMeeting: Int = 5) -> [Match] {
+    /// The Meetings from `from` to `to` (`yyyy-MM-dd`, both included) whose note or Transcript
+    /// contains every word of `query`, ignoring case and accents; for each, up to `linesPerMeeting`
+    /// lines with a word. Ordered by `sort` (default: most occurrences first).
+    public func search(
+        _ query: String,
+        from: String? = nil,
+        to: String? = nil,
+        sort: SearchOrder = .occurrences,
+        linesPerMeeting: Int = 5
+    ) -> [Match] {
         let terms = Self.folded(query).split(whereSeparator: \.isWhitespace).map(String.init)
         guard !terms.isEmpty else { return [] }
-        return meetings().compactMap { meeting -> Match? in
+        return meetings(from: from, to: to, matching: nil).compactMap { meeting -> Match? in
             let texts = [meeting.note, meeting.transcript].compactMap { $0 }
                 .compactMap { try? String(contentsOf: $0, encoding: .utf8) }
             let lines = texts.flatMap { text in
@@ -140,7 +155,14 @@ public struct MeetingLibrary: Sendable {
             }
             return Match(meeting: meeting, lines: matching, occurrences: occurrences)
         }
-        .sorted { ($0.occurrences, $0.meeting.date ?? "") > ($1.occurrences, $1.meeting.date ?? "") }
+        .sorted {
+            switch sort {
+            case .occurrences:
+                ($0.occurrences, $0.meeting.date ?? "", $0.meeting.title) > ($1.occurrences, $1.meeting.date ?? "", $1.meeting.title)
+            case .date:
+                ($0.meeting.date ?? "", $0.occurrences, $0.meeting.title) > ($1.meeting.date ?? "", $1.occurrences, $1.meeting.title)
+            }
+        }
     }
 
     /// "2026-11-01 1658 - Configurazione call di prova" → "Configurazione call di prova".
