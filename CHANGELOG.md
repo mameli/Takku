@@ -4,6 +4,10 @@ What changes in each version of Takku, newest first. **Before you update** lists
 
 Takku was called Steno up to 0.2.1.
 
+## 1.21.2 (2026-12-01)
+
+- **Find the latest update in one search**: `takku search` and the `search_meetings` MCP tool now accept `--from`/`--to` (`from`/`to`) date filters and `--sort date` (`sort: "date"`) to order matching meetings newest first instead of by occurrences. The `meeting-context` and `meeting-prep` skills were updated to use date sorting for status updates and not skip recent recurring standups or dailies.
+
 ## 1.21.1 (2026-11-24)
 
 - **Clean summaries without stray backticks**: some models (such as Antigravity's Gemini) wrap the transcript timestamps they cite in backticks (`` `[12:34]` ``), which left empty `` `` `` pairs at the end of bullets when Takku stripped the times. Takku now removes backtick-wrapped timestamps too, keeping normal inline code untouched.
