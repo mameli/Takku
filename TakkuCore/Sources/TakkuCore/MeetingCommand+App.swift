@@ -45,6 +45,16 @@ extension MeetingCommand {
             }
         }
 
+        var model: String?
+        if let text = options.model {
+            switch state.modelChoice(text) {
+            case .success(let id): model = id
+            case .failure(let failure):
+                streams.error("takku \(command): \(failure.message)")
+                return 1
+            }
+        }
+
         let sent: [Sent]
         if command == "import" {
             var files: [URL] = []
@@ -64,26 +74,31 @@ extension MeetingCommand {
                     request: AppRequest(
                         kind: .importAudio, meetingID: UUID(), file: file.path(percentEncoded: false), template: template,
                         profile: profile, title: options.title, folder: options.folder, notes: options.notes,
-                        languages: options.languages
+                        languages: options.languages, transcriptionModel: model
                     ),
                     label: file.lastPathComponent
                 )
             }
         } else {
             guard let id = UUID(uuidString: options.words[0]) else {
-                streams.error("takku regenerate: \(options.words[0]) is not a meeting id: use one from takku list.")
+                streams.error("takku \(command): \(options.words[0]) is not a meeting id: use one from takku list.")
                 return 1
             }
             guard let record = state.record(id) else {
-                streams.error("takku regenerate: no meeting with id \(id.uuidString) in Takku's recordings.")
+                streams.error("takku \(command): no meeting with id \(id.uuidString) in Takku's recordings.")
                 return 1
             }
             guard !record.status.isPending else {
-                streams.error("takku regenerate: the meeting is \(TakkuState.statusName(record.status)): wait for it to end (takku status \(id.uuidString)).")
+                streams.error("takku \(command): the meeting is \(TakkuState.statusName(record.status)): wait for it to end (takku status \(id.uuidString)).")
                 return 1
             }
+            let kind: AppRequest.Kind = command == "reprocess" ? .reprocess : .regenerate
             sent = [Sent(
-                request: AppRequest(kind: .regenerate, meetingID: id, template: template, profile: profile),
+                request: AppRequest(
+                    kind: kind, meetingID: id, template: template, profile: profile,
+                    languages: options.languages, transcriptionModel: model,
+                    fromScratch: command == "reprocess" ? options.fromScratch : nil
+                ),
                 label: TakkuState.title(record)
             )]
         }

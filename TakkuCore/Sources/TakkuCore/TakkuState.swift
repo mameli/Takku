@@ -4,6 +4,22 @@ import Foundation
 /// Templates, the Summary Profiles and the Processing state of each Meeting (`processing.json`).
 /// Read only. The app target fills it from its Settings and folders.
 public struct TakkuState: Sendable {
+    public struct TranscriptionModelInfo: Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let downloadMB: Int
+        public let downloaded: Bool
+        public let selected: Bool
+
+        public init(id: String, name: String, downloadMB: Int, downloaded: Bool, selected: Bool) {
+            self.id = id
+            self.name = name
+            self.downloadMB = downloadMB
+            self.downloaded = downloaded
+            self.selected = selected
+        }
+    }
+
     /// Template names, as in `~/.takku/templates/` without `.md`.
     public var templates: [String]
     public var defaultTemplate: String
@@ -14,10 +30,12 @@ public struct TakkuState: Sendable {
     public var recordingsFolder: URL
     /// The folders of the notes folder Takku wrote imported notes in, outside `Meetings/`.
     public var noteFolders: [String]
+    /// Local transcription models Takku offers.
+    public var models: [TranscriptionModelInfo]
 
     public init(
         templates: [String], defaultTemplate: String, profiles: [ProviderProfile], activeProfileID: UUID?,
-        recordingsFolder: URL, noteFolders: [String] = []
+        recordingsFolder: URL, noteFolders: [String] = [], models: [TranscriptionModelInfo] = []
     ) {
         self.noteFolders = noteFolders
         self.templates = templates
@@ -25,6 +43,7 @@ public struct TakkuState: Sendable {
         self.profiles = profiles
         self.activeProfileID = activeProfileID
         self.recordingsFolder = recordingsFolder
+        self.models = models
     }
 
     // MARK: - Templates and Profiles
@@ -51,6 +70,17 @@ public struct TakkuState: Sendable {
         }
     }
 
+    /// `--model`: a transcription model's id or display name, ignoring case.
+    public func modelChoice(_ text: String) -> Result<String, ChoiceError> {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if let exact = models.first(where: { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return .success(exact.id)
+        }
+        let named = models.filter { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }
+        if named.count == 1 { return .success(named[0].id) }
+        return .failure(ChoiceError(message: "no transcription model named \"\(trimmed)\": see takku models."))
+    }
+
     public struct ChoiceError: Error, Equatable {
         public let message: String
     }
@@ -63,6 +93,13 @@ public struct TakkuState: Sendable {
         profiles.map { profile in
             ["id": profile.id.uuidString, "name": profile.displayName, "model": profile.model,
              "on_this_mac": profile.runsOnThisMac, "active": profile.id == activeProfileID]
+        }
+    }
+
+    var modelFields: [[String: Any]] {
+        models.map { model in
+            ["id": model.id, "name": model.name, "download_mb": model.downloadMB,
+             "downloaded": model.downloaded, "selected": model.selected]
         }
     }
 

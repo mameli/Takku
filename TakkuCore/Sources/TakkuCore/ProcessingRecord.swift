@@ -67,6 +67,8 @@ public struct ProcessingRecord: Codable, Equatable, Sendable {
     /// The languages of an import (`--language`), used instead of the Meeting languages of Settings,
     /// also when it is reprocessed. `nil`: those of Settings at the time.
     public var languages: [String]?
+    /// Transcription model id requested via the CLI (`--model`); `nil` uses the model selected in Settings.
+    public var transcriptionModelID: String?
 
     /// How Reprocess Recording rebuilds the Transcript from the audio.
     public enum Reprocessing: String, Codable, Sendable {
@@ -87,10 +89,12 @@ public struct ProcessingRecord: Codable, Equatable, Sendable {
         takkuID: UUID, startedAt: Date, status: Status,
         templateName: String, summaryProfile: ProviderProfile?, noteURL: URL?,
         reprocessing: Reprocessing? = nil, importedAt: Date? = nil, importWarnings: [String]? = nil,
-        noteFolder: String? = nil, noteTitle: String? = nil, notes: String? = nil, languages: [String]? = nil
+        noteFolder: String? = nil, noteTitle: String? = nil, notes: String? = nil, languages: [String]? = nil,
+        transcriptionModelID: String? = nil
     ) {
         self.notes = notes
         self.languages = languages
+        self.transcriptionModelID = transcriptionModelID
         self.noteFolder = noteFolder
         self.noteTitle = noteTitle
         self.takkuID = takkuID

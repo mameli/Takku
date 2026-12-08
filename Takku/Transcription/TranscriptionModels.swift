@@ -15,6 +15,8 @@ struct TranscriptionModel: Identifiable, Hashable, Sendable {
         /// NVIDIA Parakeet TDT v3, or a model derived from it, through FluidAudio: `id` is the
         /// folder FluidAudio downloads it into (its repo's `folderName`).
         case parakeet(AsrModelVersion)
+        /// Cohere Transcribe 2.0 through FluidAudio: downloaded into `fluidaudio/<repo.folderName>`.
+        case cohere(CohereAsrConfig.Model)
     }
 
     let id: String
@@ -26,13 +28,27 @@ struct TranscriptionModel: Identifiable, Hashable, Sendable {
     var isFeatured = false
     /// Transcribes English only: a Meeting in another language comes out wrong.
     var isEnglishOnly = false
+    /// Languages the model handles, when narrower than `MeetingLanguages.offered`. `nil` means all offered.
+    var supportedLanguages: Set<String>? = nil
+
+    private static let cohereLanguages = Set(CohereAsrConfig.Language.allCases.map(\.rawValue))
+
+    func unsupportedLanguages(in languages: [String]) -> [String] {
+        guard let supportedLanguages else { return [] }
+        return languages.filter { !supportedLanguages.contains($0) }
+    }
 
     /// The four offered first (the most accurate, the one always in the Meeting language, the
     /// lightest, the English one), then every other model that loads by its name alone.
     static let all = [
         TranscriptionModel(
+            id: "cohere-transcribe-2.0-nano", engine: .cohere(.transcribe2Nano), name: "Cohere Transcribe 2.0 Nano",
+            downloadMB: 556, note: "Recommended: the most accurate, follows the Meeting language (9 languages).",
+            isFeatured: true, supportedLanguages: cohereLanguages
+        ),
+        TranscriptionModel(
             id: "parakeet-ultra", engine: .parakeet(.ultra), name: "Parakeet Ultra",
-            downloadMB: 632, note: "Recommended: the most accurate, and fast; on short replies it can switch language.",
+            downloadMB: 632, note: "The fastest and very accurate; 25 languages, on short replies it can switch language.",
             isFeatured: true
         ),
         TranscriptionModel(
@@ -100,13 +116,23 @@ struct TranscriptionModel: Identifiable, Hashable, Sendable {
             downloadMB: 450, note: "English only: drops fillers, false starts and repeats.",
             isEnglishOnly: true
         ),
+        TranscriptionModel(
+            id: "cohere-transcribe-2.0", engine: .cohere(.transcribe2), name: "Cohere Transcribe 2.0",
+            downloadMB: 4_070, note: "Full 2.0 model: more accurate, much more memory and slower (9 languages).",
+            supportedLanguages: cohereLanguages
+        ),
     ]
 
-    /// For a new install: Parakeet Ultra since 1.10.0.
-    static let `default` = all.first { $0.id == "parakeet-ultra" }!
+    /// For a new install: Cohere Transcribe 2.0 Nano.
+    static let `default` = all.first { $0.id == "cohere-transcribe-2.0-nano" }!
     /// The default up to 1.9.0, Large v3 Turbo: what made the Segment caches written before models
-    /// could be chosen, and what a Mac that never chose one keeps (see `keepPreviousDefault`).
+    /// could be chosen.
     static let previousDefault = all.first { $0.id == "openai_whisper-large-v3-v20240930_turbo_632MB" }!
+    /// Previous defaults a Mac that never chose a model keeps if already downloaded (newest first).
+    static let previousDefaults = [
+        all.first { $0.id == "parakeet-ultra" }!,
+        previousDefault,
+    ]
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -123,13 +149,13 @@ struct TranscriptionModel: Identifiable, Hashable, Sendable {
 @MainActor
 @Observable
 final class TranscriptionModels {
-    static var directory: URL {
+    nonisolated static var directory: URL {
         URL.applicationSupportDirectory.appending(path: "Takku/Models", directoryHint: .isDirectory)
     }
 
     /// Written next to a model once it is fully downloaded: a download interrupted halfway is
     /// resumed instead of being loaded.
-    private static let downloadedMarker = ".takku-downloaded"
+    nonisolated private static let downloadedMarker = ".takku-downloaded"
 
     /// Whole percent of the downloads in progress, by model. 100 while the model is still being
     /// prepared: FluidAudio reports the end before macOS has compiled all of Parakeet.
@@ -141,29 +167,37 @@ final class TranscriptionModels {
     @ObservationIgnored var onProgress: (TranscriptionModel, Int?) -> Void = { _, _ in }
     @ObservationIgnored private var downloads: [String: Task<URL, Error>] = [:]
 
-    static func folder(of model: TranscriptionModel) -> URL {
+    nonisolated static func folder(of model: TranscriptionModel) -> URL {
         switch model.engine {
         case .whisper:
             directory.appending(path: "models/argmaxinc/whisperkit-coreml/\(model.id)", directoryHint: .isDirectory)
         case .parakeet:
             // FluidAudio downloads into a folder named after the model, under the one it is given.
             directory.appending(path: "fluidaudio/\(model.id)", directoryHint: .isDirectory)
+        case .cohere(let cohereModel):
+            directory.appending(path: "fluidaudio/\(cohereModel.repo.folderName)", directoryHint: .isDirectory)
         }
     }
 
-    /// A Mac that never chose a model and has the previous default downloaded keeps it: with the
+    /// A Mac that never chose a model and has a previous default downloaded keeps it: with the
     /// new default it would download another model at its next Meeting, and transcribe differently.
     func keepPreviousDefault() {
-        guard AppSettings.transcriptionModelID == nil, isDownloaded(.previousDefault) else { return }
-        AppSettings.transcriptionModelID = TranscriptionModel.previousDefault.id
-        logger.notice("No model chosen, the previous default is downloaded: it stays in use")
+        guard AppSettings.transcriptionModelID == nil,
+              let kept = TranscriptionModel.previousDefaults.first(where: isDownloaded)
+        else { return }
+        AppSettings.transcriptionModelID = kept.id
+        logger.notice("No model chosen, \(kept.id, privacy: .public) is already downloaded: it stays in use")
+    }
+
+    nonisolated static func isDownloadedOnDisk(_ model: TranscriptionModel) -> Bool {
+        FileManager.default.fileExists(
+            atPath: folder(of: model).appending(path: downloadedMarker).path(percentEncoded: false)
+        )
     }
 
     func isDownloaded(_ model: TranscriptionModel) -> Bool {
         _ = revision
-        return FileManager.default.fileExists(
-            atPath: Self.folder(of: model).appending(path: Self.downloadedMarker).path(percentEncoded: false)
-        )
+        return Self.isDownloadedOnDisk(model)
     }
 
     var downloaded: [TranscriptionModel] {
@@ -218,6 +252,13 @@ final class TranscriptionModels {
                 folder = try await AsrModels.download(to: Self.folder(of: model), version: version) {
                     report($0.fractionCompleted)
                 }
+            case .cohere(let cohereModel):
+                let root = Self.directory.appending(path: "fluidaudio", directoryHint: .isDirectory)
+                try await ModelHub.download(cohereModel.repo, to: root) {
+                    // ModelHub.download reserves 0.5–1.0 for compile, which happens on load.
+                    report(min($0.fractionCompleted * 2, 1.0))
+                }
+                folder = Self.folder(of: model)
             }
             try Data().write(to: folder.appending(path: Self.downloadedMarker))
             logger.info("Downloaded \(model.id, privacy: .public)")

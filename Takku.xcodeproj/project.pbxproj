@@ -245,8 +245,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/FluidInference/FluidAudio";
 			requirement = {
-				kind = upToNextMinorVersion;
-				minimumVersion = 0.18.4;
+				kind = revision;
+				revision = ff94e1411a9936b7a60d9608e571adcb404a2ad6;
 			};
 		};
 		A10000000000000000000029 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */ = {

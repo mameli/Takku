@@ -7,8 +7,8 @@ import os
 
 private let logger = Logger(subsystem: "app.takku.takku", category: "transcription")
 
-/// Local speech recognition: Whisper through WhisperKit or Parakeet through FluidAudio. One model
-/// loaded at a time for the whole app (the one the request asks for), one request at a time.
+/// Local speech recognition: Whisper through WhisperKit, or Parakeet and Cohere through FluidAudio.
+/// One model loaded at a time for the whole app (the one the request asks for), one request at a time.
 actor LocalTranscriber {
     /// Recognised in an audio buffer, with times relative to the start of the buffer.
     struct RecognizedText: Sendable {
@@ -32,6 +32,7 @@ actor LocalTranscriber {
     private enum Engine {
         case whisper(WhisperKit)
         case parakeet(AsrManager)
+        case cohere(CoherePipeline, CoherePipeline.LoadedModels)
     }
 
     private var engine: Engine?
@@ -70,6 +71,9 @@ actor LocalTranscriber {
             var state = TdtDecoderState.make()
             let text = try await asr.transcribe(samples, decoderState: &state).text
             return Self.language(of: text, among: languages)
+        case .cohere(let pipeline, let models):
+            let text = try await pipeline.transcribeLong(audio: samples, models: models, language: nil).text
+            return Self.language(of: text, among: languages)
         }
     }
 
@@ -82,7 +86,7 @@ actor LocalTranscriber {
             ?? MeetingLanguages.fallback(languages)
     }
 
-    /// `language` is followed by Whisper; Parakeet picks the language by itself.
+    /// `language` is followed by Whisper and Cohere (when supported); Parakeet picks the language by itself.
     func transcribe(_ samples: [Float], language: String, model: TranscriptionModel) async throws -> [RecognizedText] {
         await acquire()
         defer { release() }
@@ -102,6 +106,24 @@ actor LocalTranscriber {
             }
             return sentences(from: tokens).map {
                 RecognizedText(start: $0.start, end: $0.end, text: markingUnknownWords($0.text))
+            }
+        case .cohere(let pipeline, let models):
+            let result = try await pipeline.transcribeLong(
+                audio: samples,
+                models: models,
+                language: CohereAsrConfig.Language(rawValue: language),
+                transcriptMode: .clean
+            )
+            let tokens = (result.wordTimings ?? []).map {
+                TimedText(text: " \($0.word)", start: $0.startTime, end: $0.endTime)
+            }
+            if tokens.isEmpty {
+                let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let duration = Double(samples.count) / Double(CohereAsrConfig.sampleRate)
+                return text.isEmpty ? [] : [RecognizedText(start: 0, end: duration, text: text)]
+            }
+            return sentences(from: tokens).map {
+                RecognizedText(start: $0.start, end: $0.end, text: $0.text)
             }
         }
         // Speech is already guaranteed by the ranges MeetingTranscription passes in: Whisper's
@@ -145,6 +167,15 @@ actor LocalTranscriber {
             case .parakeet(let version):
                 let models = try await AsrModels.load(from: folder, version: version)
                 loaded = .parakeet(AsrManager(config: .default, models: models))
+            case .cohere(let cohereModel):
+                let models = try await CoherePipeline.loadModels(
+                    encoderDir: folder,
+                    decoderDir: folder,
+                    vocabDir: folder,
+                    model: cohereModel,
+                    wordTimestamps: true
+                )
+                loaded = .cohere(CoherePipeline(), models)
             }
             engine = loaded
             loadedModel = model

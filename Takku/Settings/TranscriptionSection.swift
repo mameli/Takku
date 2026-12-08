@@ -114,8 +114,14 @@ private struct TranscriptionModelRow: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                let unsupported = model.unsupportedLanguages(in: languages)
                 if isSelected && model.isEnglishOnly && languages != ["en"] {
                     Text("Meetings in another language come out wrong: tick only English in Meeting languages, or use another model.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else if isSelected && !unsupported.isEmpty {
+                    let names = unsupported.map(MeetingLanguages.name).formatted(.list(type: .and))
+                    Text("Not supported by this model: \(names). Untick them in Meeting languages, or use another model.")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }

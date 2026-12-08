@@ -7,7 +7,8 @@ import Foundation
 public struct MeetingCommand: Sendable {
     /// The first arguments that make the app run as a command instead of starting.
     public static let names: Set<String> = [
-        "list", "search", "get", "templates", "profiles", "status", "import", "regenerate", "mcp", "help", "--help", "-h",
+        "list", "search", "get", "templates", "profiles", "models", "status", "import", "regenerate", "reprocess",
+        "mcp", "help", "--help", "-h",
     ]
 
     static let usage = """
@@ -23,17 +24,23 @@ public struct MeetingCommand: Sendable {
                               a meeting's note and transcript
           templates           the Summary Templates, the default marked
           profiles            the Summary Profiles, the active one marked
+          models              the local Transcription models, downloaded and selected marked
           status [ID]         meetings being recorded or processed, or one meeting
-          import FILE... [--template NAME] [--profile NAME|transcript] [--title TEXT]
-                 [--folder FOLDER] [--notes TEXT] [--language CODE[,CODE]] [--no-wait]
+          import FILE... [--template NAME] [--profile NAME|transcript] [--model ID|NAME]
+                 [--title TEXT] [--folder FOLDER] [--notes TEXT] [--language CODE[,CODE]] [--no-wait]
                               audio or video files made meetings by Takku, which opens
                               if needed; waits for each note and prints its path.
                               --folder is inside the notes folder, e.g. YouTube;
                               --notes goes in the note's Personal notes, read by the
-                              Summary; --language replaces the meeting languages, e.g. de
+                              Summary; --language replaces the meeting languages, e.g. de;
+                              --model overrides the transcription model for this import
           regenerate ID [--template NAME] [--profile NAME|transcript] [--no-wait]
                               a new Summary from the meeting's current transcript;
                               by default with the meeting's own Template and Profile
+          reprocess ID [--model ID|NAME] [--template NAME] [--profile NAME|transcript]
+                    [--language CODE[,CODE]] [--from-scratch] [--no-wait]
+                              rebuilds the meeting's transcript (and summary) from its
+                              recording; --from-scratch ignores segment and speaker caches
           mcp                 serves the meetings to an AI assistant over MCP (stdio),
                               read only
 
@@ -126,13 +133,13 @@ public struct MeetingCommand: Sendable {
             return 0
         }
         switch command {
-        case "templates", "profiles", "status":
+        case "templates", "profiles", "models", "status":
             guard let state else {
                 error("takku \(command): not available here.")
                 return 1
             }
             return runState(command, options: options, state: state, streams: streams)
-        case "import", "regenerate":
+        case "import", "regenerate", "reprocess":
             return runThroughApp(command, options: options, library: library, streams: streams)
         default:
             break
@@ -199,6 +206,19 @@ public struct MeetingCommand: Sendable {
                 let transcript = "Transcript · no Summary" + (state.activeProfileID == nil ? " (active)" : "")
                 streams.output((lines + [transcript]).joined(separator: "\n\n"))
             }
+        case "models":
+            if options.json {
+                streams.output(MCPServer.json(state.modelFields))
+            } else {
+                let lines = state.models.map { model in
+                    var marks: [String] = []
+                    if model.selected { marks.append("in use") }
+                    if model.downloaded { marks.append("downloaded") }
+                    let suffix = marks.isEmpty ? "" : " (\(marks.joined(separator: ", ")))"
+                    return "\(model.name) · \(model.downloadMB) MB\(suffix)\n    \(model.id)"
+                }
+                streams.output(lines.joined(separator: "\n\n"))
+            }
         default:
             if let word = options.words.first {
                 guard let id = UUID(uuidString: word) else {
@@ -245,10 +265,12 @@ public struct MeetingCommand: Sendable {
         var includeTranscript = true
         var template: String?
         var profile: String?
+        var model: String?
         var title: String?
         var folder: String?
         var notes: String?
         var languages: [String]?
+        var fromScratch = false
         var wait = true
         var words: [String] = []
 
@@ -257,14 +279,16 @@ public struct MeetingCommand: Sendable {
             case "list": ["--notes-folder", "--from", "--to", "--query", "--limit"]
             case "search": ["--notes-folder", "--from", "--to", "--sort", "--limit"]
             case "get", "mcp": ["--notes-folder"]
-            case "import": ["--template", "--profile", "--title", "--folder", "--notes", "--language"]
+            case "import": ["--template", "--profile", "--model", "--title", "--folder", "--notes", "--language"]
             case "regenerate": ["--template", "--profile"]
+            case "reprocess": ["--model", "--template", "--profile", "--language"]
             default: []
             }
             let flags: Set<String> = switch command {
-            case "list", "search", "templates", "profiles", "status": ["--json"]
+            case "list", "search", "templates", "profiles", "models", "status": ["--json"]
             case "get": ["--json", "--no-transcript"]
             case "import", "regenerate": ["--json", "--no-wait"]
+            case "reprocess": ["--json", "--no-wait", "--from-scratch"]
             default: []
             }
             var index = arguments.startIndex
@@ -275,6 +299,7 @@ public struct MeetingCommand: Sendable {
                     switch argument {
                     case "--json": json = true
                     case "--no-wait": wait = false
+                    case "--from-scratch": fromScratch = true
                     default: includeTranscript = false
                     }
                 } else if valued.contains(argument) {
@@ -296,6 +321,7 @@ public struct MeetingCommand: Sendable {
                         sort = parsed
                     case "--template": template = value
                     case "--profile": profile = value
+                    case "--model": model = value
                     case "--title":
                         guard let name = VaultNaming.fileName(value) else {
                             throw Failure(message: "--title has nothing a note name can keep.")
@@ -329,11 +355,12 @@ public struct MeetingCommand: Sendable {
             }
             switch command {
             case "search" where words.isEmpty: throw Failure(message: "say what to look for.")
-            case "get" where words.count != 1, "regenerate" where words.count != 1: throw Failure(message: "give one meeting id.")
+            case "get" where words.count != 1, "regenerate" where words.count != 1, "reprocess" where words.count != 1:
+                throw Failure(message: "give one meeting id.")
             case "import" where words.isEmpty: throw Failure(message: "give the audio or video files to import.")
             case "status" where words.count > 1: throw Failure(message: "give at most one meeting id.")
             case "list" where !words.isEmpty, "mcp" where !words.isEmpty, "templates" where !words.isEmpty,
-                 "profiles" where !words.isEmpty:
+                 "profiles" where !words.isEmpty, "models" where !words.isEmpty:
                 throw Failure(message: "unexpected \(words[0]).")
             default: break
             }

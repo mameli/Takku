@@ -14,10 +14,18 @@ enum TerminalCommand {
         guard calledTakku || arguments.first.map(MeetingCommand.names.contains) == true else { return }
         runFromBundleIfLinked()
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        let selectedModelID = TranscriptionModel.selected.id
+        let models = TranscriptionModel.all.map { model in
+            TakkuState.TranscriptionModelInfo(
+                id: model.id, name: model.name, downloadMB: model.downloadMB,
+                downloaded: TranscriptionModels.isDownloadedOnDisk(model), selected: model.id == selectedModelID
+            )
+        }
         let state = TakkuState(
             templates: TakkuFolder.templateNames(), defaultTemplate: AppSettings.defaultTemplate,
             profiles: AppSettings.summaryProfiles, activeProfileID: AppSettings.activeProviderProfileID,
-            recordingsFolder: MeetingRecorder.recordingsDirectory, noteFolders: AppSettings.noteFolders
+            recordingsFolder: MeetingRecorder.recordingsDirectory, noteFolders: AppSettings.noteFolders,
+            models: models
         )
         let command = MeetingCommand(
             arguments: arguments, notesFolder: AppSettings.vaultPath, version: version, state: state,

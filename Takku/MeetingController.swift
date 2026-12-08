@@ -575,7 +575,8 @@ final class MeetingController {
     /// come from `takku import`.
     private func importFile(
         _ url: URL, meetingID: UUID = UUID(), templateName: String, profile: ProviderProfile?,
-        title: String? = nil, folder: String? = nil, notes: String? = nil, languages: [String]? = nil
+        title: String? = nil, folder: String? = nil, notes: String? = nil, languages: [String]? = nil,
+        transcriptionModelID: String? = nil
     ) async throws {
         importingFileName = url.lastPathComponent
         // Without --folder, where the Template puts its notes (`folder:`), else Meetings/.
@@ -589,7 +590,8 @@ final class MeetingController {
         processor.meetingImported(
             takkuID: recording.meetingID, startedAt: recording.startedAt, templateName: templateName,
             summaryProfile: profile, noteURL: createImportedNote(imported, title: title, folder: folder, notes: notes),
-            warnings: imported.warnings, noteFolder: folder, noteTitle: title, notes: notes, languages: languages
+            warnings: imported.warnings, noteFolder: folder, noteTitle: title, notes: notes, languages: languages,
+            transcriptionModelID: transcriptionModelID
         )
     }
 
@@ -714,7 +716,7 @@ final class MeetingController {
                 try await importFile(
                     URL(filePath: path), meetingID: request.meetingID, templateName: request.template ?? templateName,
                     profile: profile, title: request.title, folder: request.folder, notes: request.notes,
-                    languages: request.languages
+                    languages: request.languages, transcriptionModelID: request.transcriptionModel
                 )
                 logger.notice("Imported from the terminal as Meeting \(request.meetingID, privacy: .public)")
                 return nil
@@ -722,7 +724,7 @@ final class MeetingController {
                 logger.error("Import from the terminal failed: \(error, privacy: .private)")
                 return "Not imported: \(error.localizedDescription)"
             }
-        case .regenerate:
+        case .regenerate, .reprocess:
             guard let record = processor.processingRecord(request.meetingID) else {
                 return "No meeting with this id in Takku's recordings."
             }
@@ -747,6 +749,20 @@ final class MeetingController {
                     return "That Summary Profile no longer exists."
                 }
                 profile = found
+            }
+            if request.kind == .reprocess {
+                guard processor.hasRecording(request.meetingID) else {
+                    return "Recording not found: regenerate the Summary from the current Transcript instead."
+                }
+                guard processor.retry(
+                    request.meetingID, templateName: request.template ?? record.templateName, profile: profile,
+                    mode: .recording(fromScratch: request.fromScratch ?? false), forcingTemplate: true,
+                    languages: request.languages, transcriptionModelID: request.transcriptionModel
+                ) else {
+                    return "The Recording cannot be reprocessed now."
+                }
+                logger.notice("Reprocess asked from the terminal for Meeting \(request.meetingID, privacy: .public)")
+                return nil
             }
             guard processor.retry(
                 request.meetingID, templateName: request.template ?? record.templateName, profile: profile,

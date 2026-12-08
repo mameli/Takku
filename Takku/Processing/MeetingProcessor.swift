@@ -157,13 +157,13 @@ final class MeetingProcessor {
     func meetingImported(
         takkuID: UUID, startedAt: Date, templateName: String, summaryProfile: ProviderProfile?, noteURL: URL?,
         warnings: [String], noteFolder: String? = nil, noteTitle: String? = nil, notes: String? = nil,
-        languages: [String]? = nil
+        languages: [String]? = nil, transcriptionModelID: String? = nil
     ) {
         let record = ProcessingRecord(
             takkuID: takkuID, startedAt: startedAt, status: .queued,
             templateName: templateName, summaryProfile: summaryProfile, noteURL: noteURL,
             importedAt: Date(), importWarnings: warnings, noteFolder: noteFolder, noteTitle: noteTitle,
-            notes: notes, languages: languages
+            notes: notes, languages: languages, transcriptionModelID: transcriptionModelID
         )
         save(record)
         enqueueProcessing(record)
@@ -302,7 +302,7 @@ final class MeetingProcessor {
     @discardableResult
     func retry(
         _ takkuID: UUID, templateName: String, profile: ProviderProfile?, mode: RetryMode = .automatic,
-        forcingTemplate: Bool = false
+        forcingTemplate: Bool = false, languages: [String]? = nil, transcriptionModelID: String? = nil
     ) -> Bool {
         guard var record = record(takkuID) else { return false }
         let hasAudio = hasRecording(takkuID)
@@ -323,6 +323,8 @@ final class MeetingProcessor {
         record.templateName = forcingTemplate ? templateName : record.retryTemplate(chosen: templateName)
         record.summaryProfile = profile
         record.reprocessing = reprocessing
+        if let languages { record.languages = languages }
+        record.transcriptionModelID = transcriptionModelID
         do {
             if regenerating { try record.beginRegeneration() } else { try record.queueForRetry() }
         } catch {
@@ -483,9 +485,11 @@ final class MeetingProcessor {
         logger.notice("Processing \(record.takkuID, privacy: .public) started")
         let directory = Self.directory(for: record.takkuID)
         // An import given its languages (`takku import --language`) keeps them, also when reprocessed.
+        let model = record.transcriptionModelID
+            .flatMap { id in TranscriptionModel.all.first { $0.id == id } } ?? .selected
         let transcription = liveTranscriptions.removeValue(forKey: record.takkuID)
             ?? MeetingTranscription(
-                transcriber: transcriber, diarizer: diarizer, speechDetector: speechDetector, model: .selected,
+                transcriber: transcriber, diarizer: diarizer, speechDetector: speechDetector, model: model,
                 languages: record.languages ?? AppSettings.meetingLanguages
             )
 

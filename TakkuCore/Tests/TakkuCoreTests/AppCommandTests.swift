@@ -26,7 +26,11 @@ struct AppCommandTests {
     func state(_ folders: Folders, profiles: [ProviderProfile]? = nil) -> TakkuState {
         TakkuState(
             templates: ["Lecture", "Notes"], defaultTemplate: "Notes", profiles: profiles ?? [lecture, local],
-            activeProfileID: lecture.id, recordingsFolder: folders.recordings
+            activeProfileID: lecture.id, recordingsFolder: folders.recordings,
+            models: [
+                .init(id: "parakeet-ultra", name: "Parakeet Ultra", downloadMB: 632, downloaded: true, selected: true),
+                .init(id: "cohere-transcribe-2.0-nano", name: "Cohere Transcribe 2.0 Nano", downloadMB: 556, downloaded: true, selected: false),
+            ]
         )
     }
 
@@ -382,5 +386,49 @@ struct AppCommandTests {
         #expect(status.text.contains("\"status\" : \"queued\""))
         #expect(tools.allSatisfy { ($0["annotations"] as? [String: Bool])?["readOnlyHint"] == true })
         #expect(try fixture.call(withState, "list_templates", [:]).text.contains("\"default\" : true"))
+    }
+
+    @Test("takku models lists transcription models in text and JSON")
+    func modelsCommand() throws {
+        let folders = try folders()
+        let text = run(["models"], folders)
+        let json = run(["models", "--json"], folders)
+        #expect(text.status == 0)
+        #expect(text.output.contains("Parakeet Ultra · 632 MB (in use, downloaded)"))
+        #expect(text.output.contains("cohere-transcribe-2.0-nano"))
+        #expect(json.status == 0)
+        #expect(json.output.contains("\"id\" : \"cohere-transcribe-2.0-nano\""))
+    }
+
+    @Test("takku import --model and takku reprocess pass model, language and fromScratch in the request")
+    func modelAndReprocess() throws {
+        let folders = try folders()
+        let audio = try audioFile(folders)
+        let (appLink, received) = app(folders)
+
+        let imported = run(
+            ["import", audio.path(percentEncoded: false), "--model", "Cohere Transcribe 2.0 Nano", "--profile", "transcript", "--no-wait"],
+            folders, app: appLink
+        )
+        #expect(imported.status == 0)
+        #expect(received.all.last?.transcriptionModel == "cohere-transcribe-2.0-nano")
+        #expect(received.all.last?.profile == .transcript)
+
+        let id = UUID()
+        try write(.completed, id: id, in: folders, noteName: "2026-11-03 2100 - Test")
+        let reprocessed = run(
+            ["reprocess", id.uuidString, "--model", "cohere-transcribe-2.0-nano", "--language", "it", "--profile", "transcript", "--from-scratch", "--no-wait"],
+            folders, app: appLink
+        )
+        #expect(reprocessed.status == 0)
+        #expect(received.all.last?.kind == .reprocess)
+        #expect(received.all.last?.meetingID == id)
+        #expect(received.all.last?.transcriptionModel == "cohere-transcribe-2.0-nano")
+        #expect(received.all.last?.languages == ["it"])
+        #expect(received.all.last?.fromScratch == true)
+
+        let unknown = run(["reprocess", id.uuidString, "--model", "nonexistent"], folders, app: appLink)
+        #expect(unknown.status == 1)
+        #expect(unknown.error.contains("see takku models"))
     }
 }

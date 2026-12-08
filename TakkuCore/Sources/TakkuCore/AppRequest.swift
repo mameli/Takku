@@ -6,12 +6,13 @@ import Foundation
 /// refuse a request it does not know.
 public struct AppRequest: Codable, Equatable, Sendable {
     /// Raised whenever a field is added: an older app would decode the request without it and do
-    /// something else than asked (2: `notes` and `languages`).
-    public static let currentVersion = 2
+    /// something else than asked (2: `notes` and `languages`; 3: `reprocess`, `transcriptionModel`, `fromScratch`).
+    public static let currentVersion = 3
 
     public enum Kind: String, Codable, Sendable {
         case importAudio = "import"
         case regenerate
+        case reprocess
     }
 
     /// The Summary Profile asked for; `nil` in the request leaves the default (the menu's for an
@@ -41,14 +42,21 @@ public struct AppRequest: Codable, Equatable, Sendable {
     /// The note's folder inside the notes folder, already checked (`VaultNaming.noteFolder`); `nil`
     /// leaves it to the Template (`folder:`), else `Meetings/`.
     public var folder: String?
+    /// Transcription model id override (`--model`); `nil` leaves the one selected in Settings.
+    public var transcriptionModel: String?
+    /// For `reprocess`: ignore Segment and Speaker caches (`--from-scratch`).
+    public var fromScratch: Bool?
 
     public init(
         kind: Kind, meetingID: UUID, file: String? = nil, template: String? = nil, profile: ProfileChoice? = nil,
         title: String? = nil, folder: String? = nil, notes: String? = nil, languages: [String]? = nil,
+        transcriptionModel: String? = nil, fromScratch: Bool? = nil,
         id: UUID = UUID(), version: Int = currentVersion
     ) {
         self.notes = notes
         self.languages = languages
+        self.transcriptionModel = transcriptionModel
+        self.fromScratch = fromScratch
         self.version = version
         self.id = id
         self.kind = kind
