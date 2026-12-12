@@ -4,6 +4,10 @@ What changes in each version of Takku, newest first. **Before you update** lists
 
 Takku was called Steno up to 0.2.1.
 
+## 1.22.1 (2026-12-12)
+
+- **FluidAudio 0.18.7**: Cohere Transcribe 2.0 runs up to 5× faster with word timestamps, keeps memory flat across long Meetings and repeated processing, and uses updated 2.0 checkpoints that fix garbled output on some Apple Silicon Neural Engines (such as M2 Pro on macOS 15.6). Parakeet also recovers words that could be dropped at seams.
+
 ## 1.22.0 (2026-12-08)
 
 - **Cohere Transcribe 2.0 Nano (recommended new default)**: local speech recognition via FluidAudio with 10 ms word timestamps and `.clean` mode (which drops stutters and repetitions automatically). It is slower than Parakeet Ultra (~1–1.5 min per hour of audio instead of ~30 s, still near-instant live), but noticeably more accurate — cleaner Italian grammar, technical terms and version numbers, no hallucinations on short replies, and sharper speaker handoffs. New installs start with it; if you are updating from an older Takku, your current model stays in use, so **open *Settings → Transcription* to download and switch to Cohere Transcribe 2.0 Nano (recommended)**. The full **Cohere Transcribe 2.0** model is also available under *Other models*. Cohere covers 9 of the 25 meeting languages (including Italian and English); Takku warns in Settings if a ticked language is not supported by the selected model.
