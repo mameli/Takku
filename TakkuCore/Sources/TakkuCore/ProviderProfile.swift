@@ -67,7 +67,7 @@ public struct ProviderProfile: Codable, Identifiable, Equatable, Hashable, Senda
                 name: "Mistral", baseURL: "https://api.mistral.ai/v1", model: "zai-glm-5-3-flash", maxContextTokens: 128_000
             ),
             ProviderProfile(
-                name: "TensorX", baseURL: "https://api.tensorx.ai/v1", model: "deepseek/deepseek-v4.1-flash-1017",
+                name: "TensorX", baseURL: "https://api.tensorx.ai/v1", model: "deepseek/deepseek-v4.1-flash-1214",
                 maxContextTokens: 128_000, reasoning: .low
             ),
             ProviderProfile(
