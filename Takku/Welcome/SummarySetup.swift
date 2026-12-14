@@ -43,8 +43,8 @@ struct SummarySetup: View {
         _readyAgents = State(initialValue: previewAgents)
     }
 
-    /// Meetings of about 30 minutes per euro of a pack, VAT included: as on takku.app/credit (5 € ≈ 120 meetings).
-    private static let meetingsPerEuro: Decimal = 24
+    /// Meetings of about 30 minutes per euro of a pack, VAT included: as on takku.app/credit (5 € ≈ 200 meetings).
+    private static let meetingsPerEuro: Decimal = 40
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
