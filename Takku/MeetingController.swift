@@ -14,7 +14,7 @@ private let logger = Logger(subsystem: "app.takku.takku", category: "meeting")
 final class MeetingController {
     /// When the Meeting in progress started; `nil` when idle.
     private var startedAt: Date?
-    private let recorder = MeetingRecorder()
+    let recorder = MeetingRecorder()
     let models = TranscriptionModels()
     private let transcriber: LocalTranscriber
     private let diarizer = SpeakerDiarizer()
@@ -57,6 +57,10 @@ final class MeetingController {
     private(set) var isShowingScreenshot = false
     /// A Screenshot was not taken for lack of the Screen Recording permission.
     private(set) var screenshotNotAllowed = false
+    /// Tracks that stopped writing audio during the current Meeting (cleared at start/stop).
+    private(set) var trackWriteHealth = TrackWriteHealth()
+    /// Error currently shown in the Error Details window.
+    private(set) var selectedError: ActionableError?
     /// The transcription model while it is downloading or loading, as the menu shows it.
     private(set) var modelMenuTitle: String?
     /// The latest phase, also while a menu is open (the observed title waits for it to close).
@@ -65,7 +69,7 @@ final class MeetingController {
     /// The transcription model is in memory, ready for the next Meeting (the welcome window shows it).
     private(set) var isModelReady = false
     private(set) var microphoneDenied = false
-    private(set) var recordingError: String?
+    var recordingError: String?
     private(set) var lastRecordingDirectory: URL?
     /// The audio file being imported, as the menu shows it; `nil` when none.
     private(set) var importingFileName: String?
@@ -130,8 +134,8 @@ final class MeetingController {
         if hasTestIsolation {
             processor.resumeAfterLaunch()
             startHandlingRequests()
+            startDailyCleanUp()
         }
-        startDailyCleanUp()
         updates.isBusy = { [weak self] in
             guard let self else { return false }
             return isInProgress || processor.pendingCount > 0 || importingFileName != nil || isHandlingRequests
@@ -172,13 +176,114 @@ final class MeetingController {
         String(localized: "Recording · \(elapsed)")
     }
 
+    /// Live audio status per Track for the recording menu, updated without flickering.
+    var liveTrackStatuses: [(track: Track, status: LiveTrackStatus)] {
+        guard let startedAt else { return [] }
+        let elapsed = max(0, now.timeIntervalSince(startedAt))
+        let lastSound = recorder.lastSoundTimes()
+        return Track.allCases.map { track in
+            let status = LiveTrackStatus.evaluate(
+                lastSound: lastSound[track] ?? nil,
+                elapsed: elapsed,
+                writeFailure: trackWriteHealth.failure(for: track)
+            )
+            return (track, status)
+        }
+    }
+
+    /// Builds an actionable error report for a global or per-Meeting error message.
+    func actionableError(for message: String, meeting: MeetingProcessor.RecentMeeting? = nil) -> ActionableError {
+        if let meeting {
+            let caps = processor.capabilities(for: meeting)
+            var savedParts: [String] = []
+            if caps.hasRecording { savedParts.append(String(localized: "The Recording audio is still on this Mac.")) }
+            if caps.hasTranscript { savedParts.append(String(localized: "The Transcript is saved.")) }
+            if caps.hasNote { savedParts.append(String(localized: "The Meeting note is in your notes folder.")) }
+            let whatIsSaved = savedParts.isEmpty
+                ? String(localized: "Check the Recordings folder and your notes folder to verify what was written.")
+                : savedParts.joined(separator: " ")
+
+            let canRetry = caps.canReprocess || caps.canRegenerate
+            let remedy: String
+            if caps.canRegenerate {
+                remedy = String(localized: "Check your Summary Profile or connection, then choose Retry or Regenerate Summary.")
+            } else if caps.canReprocess {
+                remedy = String(localized: "Check the error details, then choose Retry or Reprocess Recording.")
+            } else if caps.canShowRegenerate && !caps.hasUsableProfile {
+                remedy = String(localized: "Choose a Summary Profile in the menu, then Regenerate Summary.")
+            } else {
+                remedy = String(localized: "Check Settings and your notes folder permissions.")
+            }
+            return ActionableError(
+                title: meeting.title,
+                fullMessage: message,
+                whatIsSaved: whatIsSaved,
+                remedy: remedy,
+                meetingID: meeting.id,
+                canRetry: canRetry
+            )
+        }
+        return ActionableError(
+            title: String(localized: "Takku Error"),
+            fullMessage: message,
+            whatIsSaved: String(localized: "Existing notes, Transcripts, and Recordings were not deleted."),
+            remedy: String(localized: "Review the details below and try again."),
+            meetingID: nil,
+            canRetry: false
+        )
+    }
+
+    func showErrorDetails(_ error: ActionableError) {
+        selectedError = error
+        NSApplication.shared.activate()
+        openWindow?(ErrorDetailsView.windowID)
+    }
+
+    func retryFromError(_ meetingID: UUID) {
+        guard let meeting = processor.recent.first(where: { $0.id == meetingID }) else { return }
+        let caps = processor.capabilities(for: meeting)
+        if caps.canRegenerate, let profile = MeetingProcessor.usableSummaryProfile(AppSettings.activeProviderProfile) {
+            processor.retry(meetingID, templateName: templateName, profile: profile, mode: .summary)
+        } else if caps.canReprocess {
+            processor.retry(meetingID, templateName: templateName, profile: AppSettings.activeProviderProfile, mode: .recording(fromScratch: false))
+        }
+    }
+
+    /// Menu lines for Tracks that failed to write audio during the current Meeting.
+    var trackWriteWarnings: [String] {
+        trackWriteHealth.orderedFailures.map { failure in
+            switch failure.track {
+            case .me:
+                String(localized: "⚠️ Microphone stopped saving audio (\(failure.reason))")
+            case .others:
+                String(localized: "⚠️ System audio stopped saving (\(failure.reason))")
+            }
+        }
+    }
+
+    private func handleTrackWriteFailure(track: Track, error: Error) {
+        guard isInProgress else { return }
+        guard let failure = trackWriteHealth.recordFailure(track: track, reason: error.localizedDescription) else { return }
+        logger.error("Track \(track.rawValue, privacy: .public) stopped writing: \(error.logCode, privacy: .public) \(error, privacy: .private)")
+        let title: String = switch track {
+        case .me: String(localized: "Microphone stopped saving audio")
+        case .others: String(localized: "System audio stopped saving")
+        }
+        Notifications.shared.notify(
+            title: title,
+            body: "\(failure.reason) \(failure.remedy)",
+            note: nil
+        )
+    }
+
     /// Menu lines for the Tracks of the Meeting in progress that have had no sound for 2 minutes or more.
     var silenceWarnings: [String] {
         guard let startedAt else { return [] }
         let elapsed = now.timeIntervalSince(startedAt)
         let lastSound = recorder.lastSoundTimes()
         return Track.allCases.compactMap { track in
-            guard let trackLastSound = lastSound[track],
+            guard !trackWriteHealth.hasFailure(for: track),
+                  let trackLastSound = lastSound[track],
                   let minutes = TrackSilence.silentMinutes(lastSound: trackLastSound, now: elapsed)
             else { return nil }
             return switch track {
@@ -193,7 +298,7 @@ final class MeetingController {
         guard let startedAt else { return }
         let elapsed = Date().timeIntervalSince(startedAt)
         for (track, lastSound) in recorder.lastSoundTimes()
-        where !silentTracksNotified.contains(track) && TrackSilence.neverHeard(lastSound: lastSound, now: elapsed) {
+        where !trackWriteHealth.hasFailure(for: track) && !silentTracksNotified.contains(track) && TrackSilence.neverHeard(lastSound: lastSound, now: elapsed) {
             silentTracksNotified.insert(track)
             logger.error("No sound from the \(track.rawValue, privacy: .public) Track since the start")
             switch track {
@@ -335,9 +440,17 @@ final class MeetingController {
         )
         let started: MeetingRecorder.Started
         do {
-            started = try recorder.start(at: now) { segment, directory in
-                Task { await transcription.segmentClosed(segment, in: directory) }
-            }
+            started = try recorder.start(
+                at: now,
+                onSegmentClosed: { segment, directory in
+                    Task { await transcription.segmentClosed(segment, in: directory) }
+                },
+                onWriteFailure: { [weak self] track, error in
+                    Task { @MainActor [weak self] in
+                        self?.handleTrackWriteFailure(track: track, error: error)
+                    }
+                }
+            )
         } catch {
             logger.error("Starting the recording failed: \(error.logCode, privacy: .public) \(error, privacy: .private)")
             recordingError = error.localizedDescription
@@ -345,6 +458,7 @@ final class MeetingController {
         }
         startedAt = now
         recordingError = nil
+        trackWriteHealth.reset()
         silentTracksNotified = []
         remindedHours = 0
         currentTakkuID = started.meetingID
@@ -380,6 +494,7 @@ final class MeetingController {
             return
         }
         startedAt = nil
+        trackWriteHealth.reset()
         ticker?.cancel()
         ticker = nil
         silenceWatch?.cancel()
@@ -516,6 +631,22 @@ final class MeetingController {
         )
     }
 
+    /// Revokes the keep-audio exception for a Recording, warning first if it is already past retention.
+    /// Never deletes the audio immediately.
+    func confirmStopKeeping(_ takkuID: UUID) {
+        if RecordingStorage.wouldExpireIfUnkept(takkuID, days: AppSettings.retentionDays) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = String(localized: "Stop keeping this Recording?")
+            alert.informativeText = String(localized: "This Recording is already past the retention period and will be deleted at the next automatic cleanup. Revoking now does not delete it immediately.")
+            alert.addButton(withTitle: String(localized: "Stop keeping"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            NSApplication.shared.activate()
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        processor.setKeepRecording(false, for: takkuID)
+    }
+
     /// Creates the Meeting note in the Vault and, if chosen in Settings, opens it in the Editor. If
     /// that fails the Meeting goes on anyway: the note will be created at the end of Processing.
     private func createMeetingNote(takkuID: UUID, startedAt: Date) -> URL? {
@@ -555,20 +686,47 @@ final class MeetingController {
         Task { await importAudio(urls) }
     }
 
-    private func importAudio(_ urls: [URL]) async {
-        for (index, url) in urls.enumerated() {
-            importingFileIndex = index + 1
-            importingFileTotal = urls.count
-            do {
-                try await importFile(url, templateName: templateName, profile: AppSettings.activeProviderProfile)
-            } catch {
-                logger.error("Import failed: \(error, privacy: .private)")
-                recordingError = String(localized: "Not imported: \(error.localizedDescription)")
+    @ObservationIgnored private var importQueue: ImportQueue?
+    @ObservationIgnored private var requestDispatcher: AppRequestDispatcher?
+    @ObservationIgnored private var requestWatch: DispatchSourceFileSystemObject?
+
+    private var sharedImportQueue: ImportQueue {
+        if let importQueue { return importQueue }
+        let queue = ImportQueue(
+            onProgress: { [weak self] progress in
+                guard let self else { return }
+                self.importingFileName = progress?.fileName
+                self.importingFileIndex = progress?.index ?? 0
+                self.importingFileTotal = progress?.total ?? 0
+            },
+            runner: { [weak self] job in
+                guard let self else { return }
+                try await self.importFile(
+                    job.url,
+                    meetingID: job.meetingID,
+                    templateName: job.templateName,
+                    profile: job.profile,
+                    title: job.title,
+                    folder: job.folder,
+                    notes: job.notes,
+                    languages: job.languages,
+                    transcriptionModelID: job.transcriptionModelID
+                )
             }
+        )
+        importQueue = queue
+        return queue
+    }
+
+    func importAudio(_ urls: [URL]) async {
+        await sharedImportQueue.enqueueBatch(
+            urls: urls,
+            templateName: templateName,
+            profile: AppSettings.activeProviderProfile
+        ) { [weak self] url, error in
+            logger.error("Import failed for \(url.lastPathComponent, privacy: .private): \(error, privacy: .private)")
+            self?.recordingError = String(localized: "Not imported (\(url.lastPathComponent)): \(error.localizedDescription)")
         }
-        importingFileName = nil
-        importingFileIndex = 0
-        importingFileTotal = 0
     }
 
     /// One file made a Meeting and queued; `meetingID`, `title`, `folder`, `notes` and `languages`
@@ -624,10 +782,9 @@ final class MeetingController {
             .appending(path: "Requests", directoryHint: .isDirectory))
     }
 
-    @ObservationIgnored private var requestWatch: DispatchSourceFileSystemObject?
-    /// Requests taken from the folder and not answered yet, in order.
-    @ObservationIgnored private var takenRequests: [AppRequest] = []
-    @ObservationIgnored private var isHandlingRequests = false
+    private var isHandlingRequests: Bool {
+        requestDispatcher?.isHandling ?? false
+    }
 
     /// Reads the requests folder now and whenever a file is added to it.
     private func startHandlingRequests() {
@@ -639,6 +796,20 @@ final class MeetingController {
             return
         }
         folder.removeStaleAnswers()
+        requestDispatcher = AppRequestDispatcher(
+            folder: folder,
+            onUnreadable: { id in
+                logger.error("Unreadable request \(id?.uuidString ?? "without id", privacy: .public)")
+            },
+            onAnswerWriteError: { [weak self] id, error in
+                logger.error("Request \(id, privacy: .public) not answered: \(error, privacy: .private)")
+                self?.recordingError = String(localized: "Could not write terminal request answer: \(error.localizedDescription)")
+            },
+            handler: { [weak self] request in
+                guard let self else { return "Takku is closing." }
+                return await self.handle(request)
+            }
+        )
         let descriptor = open(folder.url.path(percentEncoded: false), O_EVTONLY)
         guard descriptor >= 0 else {
             logger.error("Requests folder not watched: \(String(cString: strerror(errno)), privacy: .public)")
@@ -656,32 +827,8 @@ final class MeetingController {
 
     /// Takes every request at once, so the command knows it was read, then answers them in order.
     private func takeRequests() {
-        let folder = Self.requestFolder
-        while let next = folder.takeNext() {
-            switch next {
-            case .success(let request):
-                takenRequests.append(request)
-            case .failure(let unreadable):
-                logger.error("Unreadable request \(unreadable.id?.uuidString ?? "without id", privacy: .public)")
-                if let id = unreadable.id {
-                    try? folder.answer(id, AppRequestAnswer(error: "Takku could not read the request: quit Takku and open it again."))
-                }
-            }
-        }
-        guard !isHandlingRequests, !takenRequests.isEmpty else { return }
-        isHandlingRequests = true
-        Task {
-            while !takenRequests.isEmpty {
-                let request = takenRequests.removeFirst()
-                let error = await handle(request)
-                do {
-                    try folder.answer(request.id, AppRequestAnswer(error: error))
-                } catch {
-                    logger.error("Request \(request.id, privacy: .public) not answered: \(error, privacy: .private)")
-                }
-            }
-            isHandlingRequests = false
-        }
+        guard let dispatcher = requestDispatcher else { return }
+        Task { await dispatcher.drain() }
     }
 
     /// Does what the request asks, as the menu would; returns why not, or `nil` when it was queued.
@@ -703,21 +850,18 @@ final class MeetingController {
                 }
                 profile = found
             }
-            // One file at a time, also with an import chosen from the menu.
-            while importingFileName != nil { try? await Task.sleep(for: .milliseconds(500)) }
-            importingFileIndex = 1
-            importingFileTotal = 1
-            defer {
-                importingFileName = nil
-                importingFileIndex = 0
-                importingFileTotal = 0
-            }
             do {
-                try await importFile(
-                    URL(filePath: path), meetingID: request.meetingID, templateName: request.template ?? templateName,
-                    profile: profile, title: request.title, folder: request.folder, notes: request.notes,
-                    languages: request.languages, transcriptionModelID: request.transcriptionModel
-                )
+                try await sharedImportQueue.enqueue(ImportQueue.Job(
+                    url: URL(filePath: path),
+                    meetingID: request.meetingID,
+                    templateName: request.template ?? templateName,
+                    profile: profile,
+                    title: request.title,
+                    folder: request.folder,
+                    notes: request.notes,
+                    languages: request.languages,
+                    transcriptionModelID: request.transcriptionModel
+                ))
                 logger.notice("Imported from the terminal as Meeting \(request.meetingID, privacy: .public)")
                 return nil
             } catch {
@@ -743,12 +887,19 @@ final class MeetingController {
                 } else {
                     profile = nil
                 }
-            case .transcript: profile = nil
+            case .transcript:
+                if request.kind == .regenerate {
+                    return "Choose a Summary Profile with --profile to regenerate a Summary."
+                }
+                profile = nil
             case .profile(let id):
                 guard let found = AppSettings.summaryProfiles.first(where: { $0.id == id }) else {
                     return "That Summary Profile no longer exists."
                 }
                 profile = found
+            }
+            if request.kind == .regenerate && profile == nil {
+                return "The meeting has no Summary Profile: choose one with --profile."
             }
             if request.kind == .reprocess {
                 guard processor.hasRecording(request.meetingID) else {
@@ -819,100 +970,6 @@ final class MeetingController {
             }
         }
     }
-
-    #if DEBUG
-    /// Tests without touching the menu (the outcome goes to `smoke-test.txt` next to the data
-    /// folder, because `log show` is not always readable):
-    /// - `open Takku.app --args -smokeTestSeconds 20` records for N seconds (with
-    ///   `-simulateMicrophoneChangeAfter 5` the microphone restarts after 5 seconds, 2 of them silent);
-    /// - `open Takku.app --args -transcribeRecording <folder>` reprocesses a Recording of the data folder;
-    /// - `open Takku.app --args -importAudio <file>` imports an audio file as a Meeting and processes it;
-    /// - `open Takku.app --args -regenerateMeeting <takku_id> -regenerateTemplate <name>` retries a Meeting
-    ///   (only the Summary if its audio is deleted) with that Template (a failed one keeps its own)
-    ///   and the active Profile;
-    /// - always together with `-vaultPath <folder>`, `-testSummaryBaseURL <url>`, `-dataDirectory <folder>`
-    ///   and `-testTakkuFolder <folder>`, otherwise the test refuses to start; `-opensNotes NO` does not open
-    ///   the Editor.
-    private static var isAutomatedTest: Bool {
-        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        return ["smokeTestSeconds", "transcribeRecording", "regenerateMeeting", "importAudio"]
-            .contains { arguments[$0] != nil }
-    }
-
-    private static var hasAutomatedTestIsolation: Bool {
-        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        guard ["vaultPath", "testSummaryBaseURL", "dataDirectory", "testTakkuFolder"]
-            .allSatisfy({ arguments[$0] != nil }),
-            let dataPath = arguments["dataDirectory"] as? String,
-            let takkuPath = arguments["testTakkuFolder"] as? String
-        else { return false }
-        // The runner keeps Recordings and .takku side by side in the run's sandbox. Do not allow
-        // an explicit argument to point the test back at the real ~/.takku or another folder.
-        let normalized: (String) -> [String] = {
-            URL(filePath: $0, directoryHint: .isDirectory).resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        }
-        let sandbox = normalized(URL(filePath: dataPath, directoryHint: .isDirectory)
-            .deletingLastPathComponent().path(percentEncoded: false))
-        let takkuFolder = normalized(takkuPath)
-        return takkuFolder.starts(with: sandbox)
-            && takkuFolder != sandbox
-            && takkuFolder != normalized(URL.homeDirectory.appending(path: ".takku").path(percentEncoded: false))
-    }
-
-    func runSmokeTestIfRequested() async {
-        guard !Self.isAutomatedTest || Self.hasAutomatedTestIsolation else {
-            // An automated test without isolation would write to the real Vault with the real Provider.
-            recordingError = "Automated test refused: -vaultPath, -testSummaryBaseURL, -dataDirectory and -testTakkuFolder are required."
-            writeSmokeTestOutcome(nil)
-            return
-        }
-        if let id = UserDefaults.standard.string(forKey: "regenerateMeeting").flatMap(UUID.init(uuidString:)) {
-            processor.retry(
-                id, templateName: UserDefaults.standard.string(forKey: "regenerateTemplate") ?? templateName,
-                profile: AppSettings.activeProviderProfile
-            )
-            await processor.waitUntilIdle()
-            writeSmokeTestOutcome(processor.lastNoteURL)
-            return
-        }
-        if let path = UserDefaults.standard.string(forKey: "transcribeRecording") {
-            let url = await processor.reprocess(URL(filePath: path, directoryHint: .isDirectory))
-            writeSmokeTestOutcome(url)
-            return
-        }
-        if let path = UserDefaults.standard.string(forKey: "importAudio") {
-            await importAudio([URL(filePath: path)])
-            await processor.waitUntilIdle()
-            writeSmokeTestOutcome(processor.lastNoteURL ?? processor.lastTranscriptURL)
-            return
-        }
-
-        let seconds = UserDefaults.standard.integer(forKey: "smokeTestSeconds")
-        guard seconds > 0 else { return }
-        await start()
-        if isInProgress {
-            let changeAfter = UserDefaults.standard.integer(forKey: "simulateMicrophoneChangeAfter")
-            if changeAfter > 0, changeAfter < seconds {
-                try? await Task.sleep(for: .seconds(changeAfter))
-                recorder.simulateMicrophoneChange()
-                try? await Task.sleep(for: .seconds(seconds - changeAfter))
-            } else {
-                try? await Task.sleep(for: .seconds(seconds))
-            }
-            // It may have stopped by itself: nobody speaking (`LongRecording`).
-            if isInProgress { stop() }
-        }
-        writeSmokeTestOutcome(lastRecordingDirectory)
-    }
-
-    private func writeSmokeTestOutcome(_ url: URL?) {
-        let outcome = lastError.map { "error: \($0)" } ?? "ok: \(url?.path ?? "-")"
-        try? outcome.write(
-            to: MeetingRecorder.recordingsDirectory.deletingLastPathComponent().appending(path: "smoke-test.txt"),
-            atomically: true, encoding: .utf8
-        )
-    }
-    #endif
 
     /// From the welcome window: downloads and prepares the model before the first Meeting, which
     /// would otherwise wait for it. The menu shows the progress as during a Meeting.

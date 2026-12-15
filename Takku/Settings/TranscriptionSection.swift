@@ -12,7 +12,22 @@ struct TranscriptionSection: View {
     @State private var showsOtherModels = false
 
     var body: some View {
+        let activeModel = TranscriptionModel.all.first { $0.id == selectedID } ?? .default
         Section {
+            LabeledContent("Active model") {
+                HStack(spacing: 6) {
+                    Text(verbatim: activeModel.name).fontWeight(.medium)
+                    Text("· \((Int64(activeModel.downloadMB) * 1_000_000).formatted(.byteCount(style: .file)))")
+                        .foregroundStyle(.secondary)
+                    if models.isDownloaded(activeModel) {
+                        Text("Ready").font(.caption).foregroundStyle(.green)
+                    } else if let percent = models.progress[activeModel.id] {
+                        Text("Downloading \(percent)%…").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Not downloaded").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+            }
             VStack(alignment: .leading, spacing: 2) {
                 LabeledContent("Meeting languages") {
                     MeetingLanguagesMenu(languages: $languages).fixedSize()

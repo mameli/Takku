@@ -427,6 +427,28 @@ struct MeetingNoteTests {
         #expect(!note.content.contains("summary_provider"))
     }
 
+    @Test("regeneration with transcriptOnly never wipes an existing Summary, while a valid Summary replaces it")
+    func regenerationProtectsSummary() {
+        var note = MeetingNote.initial(takkuID: takkuID, startedAt: startedAt, timeZone: rome)
+        note.recordProcessing(
+            takkuID: takkuID, duration: 120, language: "it", transcriptName: "T",
+            summary: .written(text: "Existing summary.", template: "Notes", provider: "Mistral")
+        )
+        let before = note.content
+
+        note.recordRegeneration(takkuID: takkuID, transcriptName: "T", summary: .transcriptOnly)
+        #expect(note.content == before)
+        #expect(note.summary == "Existing summary.")
+
+        note.recordRegeneration(
+            takkuID: takkuID, transcriptName: "T",
+            summary: .written(text: "Updated summary.", template: "Lecture", provider: "Ollama")
+        )
+        #expect(note.summary == "Updated summary.")
+        #expect(note.content.contains("template: Lecture"))
+        #expect(note.content.contains("summary_provider: Ollama"))
+    }
+
     @Test("the duration is written in minutes, with hours past 60 minutes", arguments: [
         (20.0, "1m"),
         (47.0 * 60 + 29, "47m"),

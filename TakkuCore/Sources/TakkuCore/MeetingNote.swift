@@ -245,9 +245,11 @@ public struct MeetingNote: Equatable, Sendable {
 
     /// Records a new Summary of a Meeting already processed: Summary, Template and provider
     /// change, while duration, language and Transcript stay those of the Processing.
+    /// Regeneration never removes an existing Summary when no Profile is used.
     public mutating func recordRegeneration(
         takkuID: UUID, transcriptName: String, summary: SummaryOutcome, screenshots: [Screenshot] = []
     ) {
+        if case .transcriptOnly = summary, hasSuccessfulOutcome { return }
         recordSummary(takkuID: takkuID, transcriptName: transcriptName, summary: summary, screenshots: screenshots)
     }
 

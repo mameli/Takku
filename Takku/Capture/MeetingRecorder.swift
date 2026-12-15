@@ -50,7 +50,9 @@ final class MeetingRecorder {
     }
 
     func start(
-        at startedAt: Date, onSegmentClosed: @escaping SegmentClosedHandler
+        at startedAt: Date,
+        onSegmentClosed: @escaping SegmentClosedHandler,
+        onWriteFailure: TrackWriteFailureHandler? = nil
     ) throws -> Started {
         let meetingID = UUID()
         let directory = Self.recordingsDirectory.appending(path: meetingID.uuidString, directoryHint: .isDirectory)
@@ -63,7 +65,8 @@ final class MeetingRecorder {
                 directory: directory,
                 meetingStartHostTime: hostTime,
                 segmentDuration: Self.segmentDuration,
-                onSegmentClosed: onSegmentClosed
+                onSegmentClosed: onSegmentClosed,
+                onWriteFailure: onWriteFailure
             )
         }
         let me = writer(for: .me)

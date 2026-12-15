@@ -69,6 +69,10 @@ public struct ProcessingRecord: Codable, Equatable, Sendable {
     public var languages: [String]?
     /// Transcription model id requested via the CLI (`--model`); `nil` uses the model selected in Settings.
     public var transcriptionModelID: String?
+    /// Explicitly excluded from automatic retention expiry by the user.
+    public var keepRecording: Bool?
+
+    public var isKeptFromExpiry: Bool { keepRecording == true }
 
     /// How Reprocess Recording rebuilds the Transcript from the audio.
     public enum Reprocessing: String, Codable, Sendable {
@@ -90,11 +94,12 @@ public struct ProcessingRecord: Codable, Equatable, Sendable {
         templateName: String, summaryProfile: ProviderProfile?, noteURL: URL?,
         reprocessing: Reprocessing? = nil, importedAt: Date? = nil, importWarnings: [String]? = nil,
         noteFolder: String? = nil, noteTitle: String? = nil, notes: String? = nil, languages: [String]? = nil,
-        transcriptionModelID: String? = nil
+        transcriptionModelID: String? = nil, keepRecording: Bool? = nil
     ) {
         self.notes = notes
         self.languages = languages
         self.transcriptionModelID = transcriptionModelID
+        self.keepRecording = keepRecording
         self.noteFolder = noteFolder
         self.noteTitle = noteTitle
         self.takkuID = takkuID

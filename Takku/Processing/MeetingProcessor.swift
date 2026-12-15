@@ -87,11 +87,8 @@ final class MeetingProcessor {
     /// In-memory copy of the state of Meetings being recorded: if saving to disk fails,
     /// the Meeting is still queued at the stop.
     private var recordingRecords: [UUID: ProcessingRecord] = [:]
-    /// The last Processing in the queue: the next one starts when this one ends.
-    private var queueTail: Task<Void, Never>?
-    /// The queued and running Processing of each Meeting, so *Stop processing* can cancel it. The
-    /// token tells a stopped entry from the Retry of the same Meeting that may follow it.
-    private var tasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
+    /// Serial FIFO queue coordinating queued and active Processing/Regeneration tasks.
+    @ObservationIgnored private let queue = ProcessingQueue()
     private(set) var pendingCount = 0
     private(set) var currentTitle: String?
     private(set) var currentPhase: Phase?
@@ -101,9 +98,14 @@ final class MeetingProcessor {
     private(set) var phaseMinutes = 0
     private(set) var lastError: String?
     private(set) var recent: [RecentMeeting] = []
+    private(set) var expiringFailed: [RecordingStorage.ExpiringRecording] = []
     private(set) var lastNoteURL: URL?
     /// The Transcript in the Vault or, without a Vault, the copy in the Recording folder.
     private(set) var lastTranscriptURL: URL?
+    @ObservationIgnored private var recentIndex = RecentMeetingsIndex()
+    @ObservationIgnored private var hasLoadedRecentIndex = false
+    @ObservationIgnored private var recentReconcileTask: Task<Void, Never>?
+    @ObservationIgnored private var cleanupTask: Task<Void, Never>?
 
     init(transcriber: LocalTranscriber, diarizer: SpeakerDiarizer, speechDetector: SpeechDetector) {
         self.transcriber = transcriber
@@ -172,7 +174,13 @@ final class MeetingProcessor {
     /// After a restart: resumes Processing left halfway and recovers Recordings interrupted
     /// by a crash, then deletes expired audio.
     func resumeAfterLaunch() {
-        let plan = ProcessingRecord.afterRestart(allRecords())
+        let (records, unreadable) = allRecordsWithProblems()
+        if !unreadable.isEmpty {
+            let message = String(localized: "Some Meeting states could not be read on launch (recovery is not guaranteed): \(unreadable.joined(separator: "; "))")
+            logger.error("\(message, privacy: .private)")
+            lastError = message
+        }
+        let plan = ProcessingRecord.afterRestart(records)
         plan.toSave.forEach(save)
         for var record in plan.toProcess {
             if record.status == .recording {
@@ -204,7 +212,7 @@ final class MeetingProcessor {
             }
             Vault.openInEditor(note)
         } catch {
-            lastError = error.localizedDescription
+            lastError = String(localized: "Meeting note could not be opened: \(error.localizedDescription)")
         }
     }
 
@@ -217,7 +225,7 @@ final class MeetingProcessor {
                     return
                 }
             } catch {
-                lastError = error.localizedDescription
+                lastError = String(localized: "Transcript could not be resolved: \(error.localizedDescription)")
                 return
             }
         }
@@ -229,16 +237,58 @@ final class MeetingProcessor {
         NSWorkspace.shared.open(local)
     }
 
+    /// Capabilities of a Meeting for contextual menu items so impossible actions are not offered.
+    func capabilities(for meeting: RecentMeeting) -> MeetingCapabilities {
+        let vault = Vault.configured
+        let record = record(meeting.id)
+        let hasNote: Bool = {
+            guard let vault else { return false }
+            if let expected = record?.noteURL, FileManager.default.fileExists(atPath: expected.path(percentEncoded: false)) {
+                return true
+            }
+            return (try? vault.findMeetingNote(takkuID: meeting.id, expected: record?.noteURL)) != nil
+        }()
+        let hasLocalTranscript = FileManager.default.fileExists(
+            atPath: Self.directory(for: meeting.id).appending(path: Transcript.recordingCopyFileName).path(percentEncoded: false)
+        )
+        let hasVaultTranscript: Bool = {
+            guard let vault else { return false }
+            return (try? vault.findTranscript(takkuID: meeting.id, expectedNote: record?.noteURL)) != nil
+        }()
+        return MeetingCapabilities(
+            status: meeting.status,
+            hasVault: vault != nil,
+            hasNote: hasNote,
+            hasTranscript: hasVaultTranscript || hasLocalTranscript,
+            hasRecording: hasRecording(meeting.id),
+            hasUsableProfile: Self.usableSummaryProfile(AppSettings.activeProviderProfile) != nil
+        )
+    }
+
     /// The Speakers found in the current Transcript, with the names and calendar participants
     /// already in the Meeting note.
     func speakerNamingContext(_ takkuID: UUID) -> SpeakerNamingContext? {
         do {
-            guard let (vault, noteURL) = try noteInVault(takkuID),
-                  let transcriptURL = try vault.findTranscript(takkuID: takkuID, expectedNote: noteURL),
-                  let transcriptFile = try? String(contentsOf: transcriptURL, encoding: .utf8),
-                  let note = try? vault.meetingNote(at: noteURL)
-            else {
-                lastError = String(localized: "Meeting note or Transcript not found in the notes folder.")
+            guard let (vault, noteURL) = try noteInVault(takkuID) else {
+                lastError = String(localized: "Meeting note not found in the notes folder.")
+                return nil
+            }
+            guard let transcriptURL = try vault.findTranscript(takkuID: takkuID, expectedNote: noteURL) else {
+                lastError = String(localized: "Transcript not found in the notes folder.")
+                return nil
+            }
+            let transcriptFile: String
+            do {
+                transcriptFile = try String(contentsOf: transcriptURL, encoding: .utf8)
+            } catch {
+                lastError = String(localized: "Transcript could not be read: \(error.localizedDescription)")
+                return nil
+            }
+            let note: MeetingNote
+            do {
+                note = try vault.meetingNote(at: noteURL)
+            } catch {
+                lastError = String(localized: "Meeting note could not be read: \(error.localizedDescription)")
                 return nil
             }
             let (transcript, _) = Transcript.parse(vaultFile: transcriptFile)
@@ -261,8 +311,9 @@ final class MeetingProcessor {
         }
     }
 
-    /// Saves the user-owned Speaker names, then regenerates from the current Transcript so the
-    /// audio and any corrections in the Vault are left alone.
+    /// Saves the user-owned Speaker names, then regenerates from the current Transcript when a
+    /// Summary Profile is active. Without one, it relabels the Transcript in place so an existing
+    /// Summary is never removed.
     func saveSpeakerNames(
         _ names: [Int: String], for takkuID: UUID, templateName: String, profile: ProviderProfile?
     ) -> Bool {
@@ -272,12 +323,20 @@ final class MeetingProcessor {
                 return false
             }
             try vault.update(noteURL) { $0.replaceSpeakerNames(with: names) }
+            if Self.usableSummaryProfile(profile) == nil {
+                if let transcriptURL = try vault.findTranscript(takkuID: takkuID, expectedNote: noteURL) {
+                    let current = try String(contentsOf: transcriptURL, encoding: .utf8)
+                    if let relabeled = Transcript.relabeling(vaultFile: current, names: names) {
+                        try relabeled.write(to: transcriptURL, atomically: true, encoding: .utf8)
+                    }
+                }
+                return true
+            }
         } catch {
             lastError = String(localized: "Speaker names not saved: \(error.localizedDescription)")
             return false
         }
-        retry(takkuID, templateName: templateName, profile: profile, mode: .summary)
-        return true
+        return retry(takkuID, templateName: templateName, profile: profile, mode: .summary)
     }
 
     /// In the Editor like the notes; the copy in the Recording folder (no Vault) with the default app.
@@ -292,6 +351,17 @@ final class MeetingProcessor {
 
     func hasRecording(_ takkuID: UUID) -> Bool {
         RecordingStorage.hasAudio(Self.directory(for: takkuID))
+    }
+
+    /// Returns `profile` only when it is still configured (or overridden by a debug test profile).
+    static func usableSummaryProfile(_ profile: ProviderProfile?) -> ProviderProfile? {
+        #if DEBUG
+        if let testProfile = AppSettings.testSummaryProfile { return testProfile }
+        #endif
+        guard let profile,
+              AppSettings.summaryProfiles.contains(where: { $0.id == profile.id })
+        else { return nil }
+        return profile
     }
 
     /// Retry, with the Template and Profile chosen in the menu now: they become the Meeting's.
@@ -320,8 +390,18 @@ final class MeetingProcessor {
             }
             (regenerating, reprocessing) = (false, fromScratch ? .fromScratch : .reusingCache)
         }
+        let resolvedProfile: ProviderProfile?
+        if regenerating {
+            guard let usable = Self.usableSummaryProfile(profile) else {
+                lastError = String(localized: "Choose a Summary Profile in the menu before regenerating a Summary.")
+                return false
+            }
+            resolvedProfile = usable
+        } else {
+            resolvedProfile = profile
+        }
         record.templateName = forcingTemplate ? templateName : record.retryTemplate(chosen: templateName)
-        record.summaryProfile = profile
+        record.summaryProfile = resolvedProfile
         record.reprocessing = reprocessing
         if let languages { record.languages = languages }
         record.transcriptionModelID = transcriptionModelID
@@ -357,8 +437,8 @@ final class MeetingProcessor {
     /// finishes first) and writes nothing more. A Retry gives the Meeting back as it was; a
     /// Meeting never processed fails, with its audio kept for *Reprocess Recording…*.
     func stop(_ takkuID: UUID) {
-        guard let entry = tasks[takkuID] else { return }
-        entry.task.cancel()
+        guard queue.pendingIDs.contains(takkuID) else { return }
+        queue.cancel(takkuID)
         let isRunning = currentID == takkuID
         logger.notice("Stop \(takkuID, privacy: .public) \(isRunning ? "while running" : "while queued", privacy: .public)")
         if isRunning {
@@ -366,8 +446,7 @@ final class MeetingProcessor {
             return
         }
         // Its task only waits for the one before it to end, then returns without working.
-        tasks[takkuID] = nil
-        pendingCount -= 1
+        pendingCount = max(0, pendingCount - 1)
         guard var record = record(takkuID) else { return }
         try? record.stop(reason: Self.stoppedReason)
         save(record)
@@ -413,7 +492,7 @@ final class MeetingProcessor {
     }
 
     func waitUntilIdle() async {
-        await queueTail?.value
+        await queue.waitUntilIdle()
     }
     #endif
 
@@ -461,18 +540,11 @@ final class MeetingProcessor {
 
     private func enqueue(_ takkuID: UUID, _ work: @escaping @MainActor () async -> Void) {
         pendingCount += 1
-        let previous = queueTail
-        let token = UUID()
-        let task = Task {
-            await previous?.value
-            // Stopped while queued: `stop` has already given the Meeting back and counted it out.
-            guard !Task.isCancelled else { return }
+        queue.enqueue(takkuID) { [weak self] in
+            guard let self else { return }
             await work()
-            pendingCount -= 1
-            if tasks[takkuID]?.token == token { tasks[takkuID] = nil }
+            self.pendingCount = max(0, self.pendingCount - 1)
         }
-        tasks[takkuID] = (token, task)
-        queueTail = task
     }
 
     private func process(_ queued: ProcessingRecord) async {
@@ -986,67 +1058,162 @@ final class MeetingProcessor {
             logger.error("Processing state not saved: \(error.logCode, privacy: .public) \(error, privacy: .private)")
             lastError = String(localized: "Meeting state not saved to disk: a restart now would not resume it. \(error.localizedDescription)")
         }
-        refreshRecent()
+        recentIndex.upsert(record)
+        applyCachedRecent()
     }
 
-    private func allRecords() -> [ProcessingRecord] {
-        recordingFolders().compactMap { folder in
-            guard let takkuID = UUID(uuidString: folder.lastPathComponent),
-                  let record = try? ProcessingRecord.load(fromFolder: folder),
-                  record.takkuID == takkuID
-            else { return nil }
-            return record
+    private func applyCachedRecent() {
+        let updated = recentIndex.cachedRecent(limit: 5).map {
+            RecentMeeting(id: $0.id, title: $0.title, status: $0.status, failureReason: $0.failureReason)
         }
+        if updated != recent { recent = updated }
+    }
+
+    private func allRecordsWithProblems() -> (records: [ProcessingRecord], unreadable: [String]) {
+        var records: [ProcessingRecord] = []
+        var unreadable: [String] = []
+        for folder in recordingFolders() {
+            guard let takkuID = UUID(uuidString: folder.lastPathComponent) else { continue }
+            let manifest = folder.appending(path: ProcessingRecord.fileName)
+            guard FileManager.default.fileExists(atPath: manifest.path(percentEncoded: false)) else { continue }
+            do {
+                let record = try ProcessingRecord.load(fromFolder: folder)
+                if record.takkuID == takkuID {
+                    records.append(record)
+                } else {
+                    unreadable.append("\(folder.lastPathComponent): mismatched takku_id")
+                }
+            } catch {
+                unreadable.append("\(folder.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        return (records, unreadable)
     }
 
     private func recordingFolders() -> [URL] {
         (try? FileManager.default.contentsOfDirectory(at: MeetingRecorder.recordingsDirectory, includingPropertiesForKeys: nil)) ?? []
     }
 
-    /// The last five Meetings whose note is still in the Vault: a Meeting deleted from the Vault
-    /// is gone from the menu too (its Recording stays until the audio expires). Meetings not
-    /// concluded yet, and those recorded without a Vault, are always listed. The title is the
-    /// note's current name, also after a rename in Obsidian.
+    /// Reconciles the last five Meetings in the background without blocking menu opening on the
+    /// main thread. External renames, moves, deletions, and duplicates in the Vault are resolved
+    /// off the MainActor; an unavailable Vault never causes notes to be treated as deleted.
     func refreshRecent() {
+        let needsInitialLoad = !hasLoadedRecentIndex
+        let currentIndex = recentIndex
+        let recordingsDirectory = MeetingRecorder.recordingsDirectory
         let vault = Vault.configured
-        // Read only if a note is not where Takku left it.
-        lazy var notesByTakkuID = vault?.meetingNotesByTakkuID() ?? [:]
-        var meetings: [RecentMeeting] = []
-        for record in allRecords().sorted(by: { $0.recentAt > $1.recentAt }) where meetings.count < 5 {
-            var note = record.noteURL
-            var lookupProblem: String?
-            if let vault, let expected = record.noteURL, !record.status.isPending,
-               !FileManager.default.fileExists(atPath: expected.path(percentEncoded: false)) {
-                guard let matches = notesByTakkuID[record.takkuID] else { continue }
+
+        recentReconcileTask?.cancel()
+        recentReconcileTask = Task.detached(priority: .utility) { [weak self] in
+            var workingIndex = needsInitialLoad
+                ? RecentMeetingsIndex.loadFromDisk(recordingsDirectory: recordingsDirectory)
+                : currentIndex
+
+            if Task.isCancelled { return }
+
+            let vaultAvailable: Bool = if let vault {
+                FileManager.default.fileExists(atPath: vault.root.path(percentEncoded: false))
+            } else {
+                false
+            }
+            var notesByTakkuID: [UUID: [URL]]?
+
+            let resolved = workingIndex.reconcile(limit: 5, vaultAvailable: vaultAvailable) { takkuID in
+                guard let vault else { return .deleted }
+                if notesByTakkuID == nil {
+                    notesByTakkuID = vault.meetingNotesByTakkuID()
+                }
+                guard let matches = notesByTakkuID?[takkuID] else { return .deleted }
                 do {
-                    guard let moved = try vault.uniqueMatch(matches, takkuID: record.takkuID) else { continue }
-                    note = moved
+                    guard let moved = try vault.uniqueMatch(matches, takkuID: takkuID) else { return .deleted }
+                    return .found(moved)
                 } catch {
-                    lookupProblem = error.localizedDescription
+                    return .ambiguous(error.localizedDescription)
                 }
             }
-            let title = note?.deletingPathExtension().lastPathComponent
-                ?? record.startedAt.formatted(date: .abbreviated, time: .shortened)
-            let statusFailure: String? = if case .failed(let reason) = record.status { reason } else { nil }
-            meetings.append(RecentMeeting(id: record.takkuID, title: title, status: record.status, failureReason: lookupProblem ?? statusFailure))
+
+            if Task.isCancelled { return }
+            let finalIndex = workingIndex
+            let meetings = resolved.map {
+                RecentMeeting(id: $0.id, title: $0.title, status: $0.status, failureReason: $0.failureReason)
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.recentIndex = finalIndex
+                self.hasLoadedRecentIndex = true
+                if meetings != self.recent { self.recent = meetings }
+            }
         }
-        // Unchanged most of the time: assigning would rebuild the menu anyway.
-        if meetings != recent { recent = meetings }
     }
 
     /// Damaged Recording folders already shown in the menu by a previous cleanup.
     private static let reportedCleanupProblemsKey = "reportedCleanupProblems"
+    /// Failed Recordings already notified as approaching expiry.
+    private static let warnedExpiringRecordingsKey = "warnedExpiringRecordings"
 
-    /// Deletes the audio of expired Recordings (see `RecordingStorage.deleteAudio(olderThanDays:)`).
-    /// A damaged folder is shown in the menu once, not at every launch and every day: it stays in
-    /// the log and in Settings → Recordings → *Delete audio…*.
+    /// Deletes the audio of expired Recordings off the main thread, preventing overlapping runs
+    /// and protecting any Meeting currently recording or queued for Processing.
     func cleanUpExpiredRecordings() {
-        let problems = RecordingStorage.deleteAudio(olderThanDays: AppSettings.retentionDays)
-        for problem in problems { logger.error("Cleanup: \(problem, privacy: .private)") }
-        let reported = Set(UserDefaults.standard.stringArray(forKey: Self.reportedCleanupProblemsKey) ?? [])
-        UserDefaults.standard.set(problems, forKey: Self.reportedCleanupProblemsKey)
-        let new = problems.filter { !reported.contains($0) }
-        if !new.isEmpty { lastError = new.joined(separator: " ") }
+        guard cleanupTask == nil else { return }
+        let days = AppSettings.retentionDays
+        let activeProtectedIDs = queue.pendingIDs.union(recordingRecords.keys)
+        cleanupTask = Task { [weak self] in
+            defer { self?.cleanupTask = nil }
+            guard let result = await RecordingStorage.deleteAudioAsync(
+                olderThanDays: days,
+                activeProtectedIDs: activeProtectedIDs,
+                respectKeepList: true
+            ) else { return }
+            guard let self else { return }
+            let problems = result.problems
+            for problem in problems { logger.error("Cleanup: \(problem, privacy: .private)") }
+            let reported = Set(UserDefaults.standard.stringArray(forKey: Self.reportedCleanupProblemsKey) ?? [])
+            UserDefaults.standard.set(problems, forKey: Self.reportedCleanupProblemsKey)
+            let new = problems.filter { !reported.contains($0) }
+            if !new.isEmpty { self.lastError = new.joined(separator: " ") }
+            self.refreshExpiringWarnings(notify: true)
+            self.refreshRecent()
+        }
+    }
+
+    /// Updates the list of failed Recordings approaching expiry and optionally sends a one-time notification.
+    func refreshExpiringWarnings(notify: Bool = false) {
+        let warnedStrings = UserDefaults.standard.stringArray(forKey: Self.warnedExpiringRecordingsKey) ?? []
+        let warnedIDs = Set(warnedStrings.compactMap(UUID.init(uuidString:)))
+        let result = RecordingStorage.expiringFailedRecordings(
+            days: AppSettings.retentionDays,
+            now: Date(),
+            warnedIDs: warnedIDs
+        )
+        if expiringFailed != result.allAtRisk {
+            expiringFailed = result.allAtRisk
+        }
+        // Keep warned IDs trimmed to currently at-risk meetings so a later failure can warn again if needed.
+        let activeIDs = Set(result.allAtRisk.map(\.id))
+        var nextWarned = warnedIDs.intersection(activeIDs)
+        if notify {
+            for item in result.newlyWarned {
+                nextWarned.insert(item.id)
+                let expiry = item.warning.expiresAt.formatted(date: .abbreviated, time: .shortened)
+                let body: String = switch item.warning.failedPhase {
+                case .transcription:
+                    String(localized: "Transcription failed and audio expires on \(expiry). Reprocess or keep the audio before it is deleted.")
+                case .summary:
+                    String(localized: "Summary failed (Transcript is saved). Audio expires on \(expiry); you can still regenerate the Summary from the Transcript.")
+                }
+                Notifications.shared.notify(
+                    title: String(localized: "\(item.title): recording expires soon"),
+                    body: body,
+                    note: nil
+                )
+            }
+        }
+        UserDefaults.standard.set(nextWarned.map(\.uuidString), forKey: Self.warnedExpiringRecordingsKey)
+    }
+
+    func setKeepRecording(_ kept: Bool, for takkuID: UUID) {
+        _ = RecordingStorage.setKept(kept, for: takkuID)
+        refreshExpiringWarnings(notify: false)
         refreshRecent()
     }
 }

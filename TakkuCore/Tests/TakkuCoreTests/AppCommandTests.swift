@@ -38,7 +38,8 @@ struct AppCommandTests {
     @discardableResult
     func write(
         _ status: ProcessingRecord.Status, id: UUID = UUID(), in folders: Folders, template: String = "Notes",
-        noteName: String? = nil, noteFolder: String? = nil, summary: String = "### Punti\n- Tutto bene"
+        noteName: String? = nil, noteFolder: String? = nil, summary: String = "### Punti\n- Tutto bene",
+        profile: ProviderProfile?? = nil
     ) throws -> ProcessingRecord {
         var noteURL: URL?
         if let noteName {
@@ -60,9 +61,13 @@ struct AppCommandTests {
                 """.write(to: url, atomically: true, encoding: .utf8)
             noteURL = url
         }
+        let resolvedProfile: ProviderProfile? = switch profile {
+        case .some(let explicit): explicit
+        case .none: lecture
+        }
         let record = ProcessingRecord(
             takkuID: id, startedAt: Date(timeIntervalSince1970: 1_793_000_000), status: status, templateName: template,
-            summaryProfile: lecture, noteURL: noteURL, importedAt: Date(), noteFolder: noteFolder
+            summaryProfile: resolvedProfile, noteURL: noteURL, importedAt: Date(), noteFolder: noteFolder
         )
         let directory = folders.recordings.appending(path: id.uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -274,6 +279,32 @@ struct AppCommandTests {
         #expect(object["id"] as? String == done.takkuID.uuidString && object["status"] as? String == "completed")
         #expect(refused.status == 1 && refused.error.contains("the meeting is processing"))
         #expect(received.all.count == 1)
+    }
+
+    @Test("regenerate refuses transcript-only or deleted profiles without sending a request or touching the note")
+    func regenerateRequiresUsableProfile() throws {
+        let folders = try folders()
+        let withSummary = try write(.completed, in: folders, noteName: "2026-11-03 2100 - WithSummary")
+        let transcriptOnly = try write(.completed, in: folders, noteName: "2026-11-03 2110 - TranscriptOnly", profile: .some(nil))
+        let deletedProfile = ProviderProfile(name: "Gone", baseURL: "https://api.example.com/v1", model: "gone", maxContextTokens: 32_000)
+        let withDeleted = try write(.completed, in: folders, noteName: "2026-11-03 2120 - DeletedProfile", profile: .some(deletedProfile))
+        let (app, received) = app(folders)
+
+        let noteBefore = try String(contentsOf: try #require(withSummary.noteURL), encoding: .utf8)
+
+        let refusedTranscript = run(["regenerate", withSummary.takkuID.uuidString, "--profile", "transcript"], folders, app: app)
+        let refusedMissing = run(["regenerate", transcriptOnly.takkuID.uuidString], folders, app: app)
+        let refusedDeleted = run(["regenerate", withDeleted.takkuID.uuidString], folders, app: app)
+
+        #expect(refusedTranscript.status == 1 && refusedTranscript.error.contains("--profile"))
+        #expect(refusedMissing.status == 1 && refusedMissing.error.contains("--profile"))
+        #expect(refusedDeleted.status == 1 && refusedDeleted.error.contains("no longer exists"))
+        #expect(received.all.isEmpty)
+        #expect(try String(contentsOf: try #require(withSummary.noteURL), encoding: .utf8) == noteBefore)
+
+        let allowedWithProfile = run(["regenerate", transcriptOnly.takkuID.uuidString, "--profile", "Ollama", "--no-wait"], folders, app: app)
+        #expect(allowedWithProfile.status == 0)
+        #expect(received.all.last?.kind == .regenerate && received.all.last?.profile == .profile(local.id))
     }
 
     // MARK: - Pieces

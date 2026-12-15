@@ -1,4 +1,4 @@
-# Domain tests and a build of the app at every push to main and every pull request.
+# Domain tests, end-to-end flow tests, and Debug + Release app builds at every push to main and every PR.
 name: CI
 
 on:
@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   core-tests:
-    name: TakkuCore tests
+    name: TakkuCore & E2E flow tests
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +21,7 @@ jobs:
         run: swift test
 
   app-build:
-    name: App build
+    name: App build (Debug)
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -32,8 +32,26 @@ jobs:
           path: build/DerivedData/SourcePackages
           key: spm-takku-${{ hashFiles('Takku.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
       # Without Config/Local.xcconfig the app is signed ad hoc, as in Base.xcconfig.
-      - name: xcodebuild
+      - name: xcodebuild (Debug)
         run: >
           xcodebuild -project Takku.xcodeproj -scheme Takku -configuration Debug
           -derivedDataPath build/DerivedData -skipPackagePluginValidation -skipMacroValidation
+          build
+
+  app-build-release:
+    name: App build (Release)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: build/DerivedData/SourcePackages
+          key: spm-takku-${{ hashFiles('Takku.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+      # Ad-hoc Release build: verifies #if DEBUG exclusions without personal signing credentials.
+      - name: xcodebuild (Release)
+        run: >
+          xcodebuild -project Takku.xcodeproj -scheme Takku -configuration Release
+          -derivedDataPath build/DerivedData -skipPackagePluginValidation -skipMacroValidation
+          CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO
           build

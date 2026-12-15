@@ -26,6 +26,8 @@ enum AppSettings {
     private static let retentionDaysKey = "retentionDays"
     /// Also used by `@AppStorage` in Settings.
     static let keepSummaryLogKey = "keepSummaryLog"
+    private static let summaryLogTemporaryUntilKey = "summaryLogTemporaryUntil"
+    private static let summaryLogPreviousChoiceKey = "summaryLogPreviousChoice"
     /// Also used by `@AppStorage` in the menu and in Settings, so the two stay in sync.
     static let transcriptionModelKey = "transcriptionModel"
     /// Also used by `@AppStorage` in the menu and in Settings, so the two stay in sync.
@@ -34,14 +36,25 @@ enum AppSettings {
     static let recognizeVoicesKey = "recognizeVoices"
 
     static func registerDefaults() {
+        let explicitSummaryLog = UserDefaults.standard.object(forKey: keepSummaryLogKey) as? Bool
+        let isExistingInstall = vaultPath != nil
+            || UserDefaults.standard.data(forKey: summaryProfilesKey) != nil
+            || FileManager.default.fileExists(atPath: TakkuFolder.summaryLogFolder.path(percentEncoded: false))
+        let defaultSummaryLog = SummaryLogPolicy.resolvedDefault(
+            explicitPreference: explicitSummaryLog,
+            isExistingInstallation: isExistingInstall
+        )
         UserDefaults.standard.register(defaults: [
             opensNotesKey: true,
             suggestCallsKey: false,
             checkForUpdatesKey: true,
             defaultTemplateKey: Template.defaultName,
             retentionDaysKey: Retention.days,
-            keepSummaryLogKey: true,
+            keepSummaryLogKey: defaultSummaryLog,
         ])
+        if explicitSummaryLog == nil {
+            UserDefaults.standard.set(defaultSummaryLog, forKey: keepSummaryLogKey)
+        }
     }
 
     static var vaultPath: String? {
@@ -64,9 +77,32 @@ enum AppSettings {
         set { UserDefaults.standard.set(newValue.map { max(1, $0) } ?? 0, forKey: retentionDaysKey) }
     }
 
-    /// Copy every Summary's requests and replies to the Summary log.
+    static var summaryLogPolicy: SummaryLogPolicy {
+        get {
+            let defaults = UserDefaults.standard
+            let permanent = defaults.bool(forKey: keepSummaryLogKey)
+            let until = defaults.object(forKey: summaryLogTemporaryUntilKey) as? Date
+            let previous = defaults.object(forKey: summaryLogPreviousChoiceKey) as? Bool
+            var policy = SummaryLogPolicy(permanentEnabled: permanent, temporaryUntil: until, previousChoice: previous)
+            policy.reconcile(at: Date())
+            if policy.temporaryUntil != until || policy.permanentEnabled != permanent {
+                defaults.set(policy.permanentEnabled, forKey: keepSummaryLogKey)
+                defaults.set(policy.temporaryUntil, forKey: summaryLogTemporaryUntilKey)
+                defaults.set(policy.previousChoice, forKey: summaryLogPreviousChoiceKey)
+            }
+            return policy
+        }
+        set {
+            let defaults = UserDefaults.standard
+            defaults.set(newValue.permanentEnabled, forKey: keepSummaryLogKey)
+            defaults.set(newValue.temporaryUntil, forKey: summaryLogTemporaryUntilKey)
+            defaults.set(newValue.previousChoice, forKey: summaryLogPreviousChoiceKey)
+        }
+    }
+
+    /// Copy every Summary's requests and replies to the Summary log (permanent or temporary window).
     static var keepSummaryLog: Bool {
-        UserDefaults.standard.bool(forKey: keepSummaryLogKey)
+        summaryLogPolicy.isEnabled(at: Date())
     }
 
     /// Remember the voices of named Speakers to suggest their names in later Meetings (ADR 0006).

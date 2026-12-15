@@ -47,6 +47,13 @@ struct TakkuApp: App {
         .windowResizability(.contentSize)
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.suppressed)
+
+        Window("Error Details", id: ErrorDetailsView.windowID) {
+            ErrorDetailsView(controller: controller)
+        }
+        .windowResizability(.contentSize)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
     }
 }
 
@@ -87,7 +94,12 @@ private struct MeetingMenu: View {
     var body: some View {
         if controller.isInProgress {
             Text(verbatim: controller.recordingMenuTitle ?? "")
-            ForEach(controller.silenceWarnings, id: \.self) { Text(verbatim: $0) }
+            ForEach(controller.liveTrackStatuses, id: \.track) { item in
+                Label(item.status.label(for: item.track), systemImage: item.status.symbolName(for: item.track))
+            }
+            if let event = controller.calendarEvent {
+                Label(event.title.isEmpty ? String(localized: "Untitled event") : event.title, systemImage: "calendar")
+            }
             // The shortcuts are global: KeyboardShortcuts shows them as menu keys and runs them itself.
             Button("Stop meeting") { controller.stop() }
                 .globalKeyboardShortcut(.startStopMeeting)
@@ -163,18 +175,54 @@ private struct MeetingMenu: View {
 
         if let lastError = controller.lastError {
             Divider()
-            ErrorMenuText(lastError)
+            ErrorMenuButton(
+                controller: controller,
+                error: controller.actionableError(for: lastError)
+            )
+        }
+
+        if !controller.processor.expiringFailed.isEmpty {
+            Divider()
+            Menu("Recordings expiring soon (\(controller.processor.expiringFailed.count))") {
+                ForEach(controller.processor.expiringFailed) { item in
+                    Menu(item.title) {
+                        let expiry = item.warning.expiresAt.formatted(date: .abbreviated, time: .shortened)
+                        switch item.warning.failedPhase {
+                        case .transcription:
+                            Text("Transcript missing · expires \(expiry)")
+                        case .summary:
+                            Text("Summary failed (Transcript saved) · expires \(expiry)")
+                        }
+                        if item.warning.canReprocess {
+                            Button("Reprocess Recording…") { controller.confirmReprocessing(item.id) }
+                        }
+                        if item.warning.canRegenerate {
+                            if let activeProfile = MeetingProcessor.usableSummaryProfile(AppSettings.activeProviderProfile) {
+                                Button("Regenerate Summary") {
+                                    controller.processor.retry(
+                                        item.id, templateName: controller.templateName,
+                                        profile: activeProfile, mode: .summary
+                                    )
+                                }
+                            } else {
+                                Button("Regenerate Summary — choose a Summary Profile") {}
+                                    .disabled(true)
+                            }
+                        }
+                        Button("Keep audio") { controller.processor.setKeepRecording(true, for: item.id) }
+                    }
+                }
+            }
         }
 
         if !controller.processor.recent.isEmpty {
             Divider()
-            // The last Meeting's actions on the first level: naming the Speakers or regenerating the
-            // Summary is done right after it, and three levels down nobody found them.
+            // The last Meeting's frequent actions on the first level; rarer actions live in More actions.
             if let latest = controller.processor.recent.first, latest.status.canRetry {
                 Section {
-                    MeetingActions(controller: controller, meeting: latest)
+                    MeetingActions(controller: controller, meeting: latest, compactForTopLevel: true)
                 } header: {
-                    Text(verbatim: RecentMeetingsMenu.label(latest))
+                    RecentMeetingsMenu.headerLabel(latest)
                 }
             }
             RecentMeetingsMenu(controller: controller)
@@ -230,23 +278,17 @@ private struct MeetingMenu: View {
     }
 }
 
-/// A readable error without letting a long provider or AVFoundation message widen the whole menu.
-/// The full text stays available in the tooltip and in the logs.
-private struct ErrorMenuText: View {
-    let text: String
-
-    init(_ text: String) { self.text = text }
-
-    private var shortText: String {
-        guard text.count > 40 else { return text }
-        return text.prefix(40).trimmingCharacters(in: .whitespaces) + "…"
-    }
+/// Clickable menu item for an error that opens the full keyboard-accessible Error Details window.
+private struct ErrorMenuButton: View {
+    let controller: MeetingController
+    let error: ActionableError
 
     var body: some View {
-        Text(verbatim: "⚠️ \(shortText)")
-            .lineLimit(1)
-            .frame(maxWidth: 240, alignment: .leading)
-            .help(text)
+        Button {
+            controller.showErrorDetails(error)
+        } label: {
+            Label("\(error.menuSummary) — Details…", systemImage: "exclamationmark.triangle")
+        }
     }
 }
 
@@ -285,8 +327,10 @@ private struct RecentMeetingsMenu: View {
     var body: some View {
         Menu("Recent meetings") {
             ForEach(controller.processor.recent) { meeting in
-                Menu(Self.label(meeting)) {
-                    MeetingActions(controller: controller, meeting: meeting)
+                Menu {
+                    MeetingActions(controller: controller, meeting: meeting, compactForTopLevel: false)
+                } label: {
+                    Self.headerLabel(meeting)
                 }
             }
             if let vault = Vault.configured {
@@ -297,50 +341,98 @@ private struct RecentMeetingsMenu: View {
         }
     }
 
-    static func label(_ meeting: MeetingProcessor.RecentMeeting) -> String {
+    @ViewBuilder
+    static func headerLabel(_ meeting: MeetingProcessor.RecentMeeting) -> some View {
         switch meeting.status {
-        case .recording: "⏺ \(meeting.title)"
-        case .queued, .processing, .regenerating: "⏳ \(meeting.title)"
-        case .completed: meeting.title
-        case .failed: "⚠️ \(meeting.title)"
+        case .recording:
+            Label(meeting.title, systemImage: "record.circle.fill")
+        case .queued, .processing, .regenerating:
+            Label(meeting.title, systemImage: "hourglass")
+        case .completed:
+            Text(verbatim: meeting.title)
+        case .failed:
+            Label(meeting.title, systemImage: "exclamationmark.triangle")
         }
     }
 }
 
-/// What can be done with one Meeting: open its files, name Speakers, process it again.
+/// What can be done with one Meeting: only actions possible in its current state are offered.
 private struct MeetingActions: View {
     let controller: MeetingController
     let meeting: MeetingProcessor.RecentMeeting
+    let compactForTopLevel: Bool
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(AppSettings.activeProviderProfileKey) private var activeProfileID = ""
+    @AppStorage(AppSettings.summaryProfilesKey) private var profilesData: Data?
+
+    private var activeProfile: ProviderProfile? {
+        _ = activeProfileID
+        _ = profilesData
+        return MeetingProcessor.usableSummaryProfile(AppSettings.activeProviderProfile)
+    }
 
     var body: some View {
+        let caps = controller.processor.capabilities(for: meeting)
+
         if let failureReason = meeting.failureReason {
-            ErrorMenuText(failureReason)
+            ErrorMenuButton(
+                controller: controller,
+                error: controller.actionableError(for: failureReason, meeting: meeting)
+            )
         }
-        Button("Open note") { controller.processor.openNote(meeting.id) }
-        Button("Open Transcript") { controller.processor.openTranscript(meeting.id) }
-        // Only for a concluded Meeting: one being recorded or queued is left alone.
-        // Regeneration always reads the current Transcript; only full Processing can replace it.
-        if meeting.status.canRetry {
-            if Vault.configured != nil {
-                Button("Name speakers…") {
-                    if controller.prepareSpeakerNaming(for: meeting) {
-                        NSApplication.shared.activate()
-                        openWindow(id: SpeakerNamesView.windowID)
-                    }
+        if caps.canOpenNote {
+            Button("Open note") { controller.processor.openNote(meeting.id) }
+        }
+        if caps.canOpenTranscript {
+            Button("Open Transcript") { controller.processor.openTranscript(meeting.id) }
+        }
+        if caps.canNameSpeakers {
+            Button("Name speakers…") {
+                if controller.prepareSpeakerNaming(for: meeting) {
+                    NSApplication.shared.activate()
+                    openWindow(id: SpeakerNamesView.windowID)
                 }
+            }
+        }
+        if caps.canShowRegenerate {
+            if let activeProfile {
                 Button("Regenerate Summary") {
                     controller.processor.retry(
                         meeting.id, templateName: controller.templateName,
-                        profile: AppSettings.activeProviderProfile, mode: .summary
+                        profile: activeProfile, mode: .summary
                     )
                 }
+            } else {
+                Button("Regenerate Summary — choose a Summary Profile") {}
+                    .disabled(true)
+                    .help(String(localized: "Choose a Summary Profile in the menu (not Transcript only) to regenerate a Summary."))
             }
-            if controller.processor.hasRecording(meeting.id) {
-                Button("Reprocess Recording…") { controller.confirmReprocessing(meeting.id) }
+        }
+        if caps.canReprocess || caps.canKeepAudio {
+            if compactForTopLevel {
+                Menu("More actions") {
+                    secondaryActions(caps: caps)
+                }
+            } else {
+                secondaryActions(caps: caps)
             }
-        } else if meeting.status != .recording {
+        }
+        if caps.canStopProcessing {
             Button("Stop processing") { controller.processor.stop(meeting.id) }
+        }
+    }
+
+    @ViewBuilder
+    private func secondaryActions(caps: MeetingCapabilities) -> some View {
+        if caps.canReprocess {
+            Button("Reprocess Recording…") { controller.confirmReprocessing(meeting.id) }
+        }
+        if caps.canKeepAudio {
+            if RecordingStorage.isKept(meeting.id) {
+                Button("Stop keeping audio") { controller.confirmStopKeeping(meeting.id) }
+            } else {
+                Button("Keep audio") { controller.processor.setKeepRecording(true, for: meeting.id) }
+            }
         }
     }
 }

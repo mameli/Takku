@@ -1,14 +1,19 @@
 import AppKit
 import SwiftUI
+import TakkuCore
 
-/// What Takku keeps on this Mac outside the Vault: the audio (how long, how much, where, and
-/// deleting it ahead of time) and the Summary log (on or off, how much, where, deleting it).
+/// What Takku keeps on this Mac outside the Vault: the audio (how long, how much, where, kept
+/// exceptions, expiring failures, and deleting audio ahead of time) and the Summary log.
 struct RecordingsSection: View {
     @State private var days = AppSettings.retentionDays
-    @State private var size: Int64 = 0
+    @State private var sizeState: RecordingStorageCoordinator.SizeState = .calculating
+    @State private var isCleaning = false
+    @State private var keptRecordings: [RecordingStorage.KeptRecording] = []
+    @State private var expiringFailed: [RecordingStorage.ExpiringRecording] = []
+    @State private var revokingKept: RecordingStorage.KeptRecording?
     @State private var cleanupProblems: [String] = []
     @State private var isConfirmingDeletion = false
-    @AppStorage(AppSettings.keepSummaryLogKey) private var keepSummaryLog = true
+    @State private var summaryLogPolicy = AppSettings.summaryLogPolicy
     @State private var summaryLogSize: Int64 = 0
     @State private var isConfirmingSummaryLogDeletion = false
 
@@ -23,15 +28,31 @@ struct RecordingsSection: View {
             }
             // Applied by the cleanup at launch and once a day: a choice made by mistake must not
             // delete audio on the spot.
-            .onChange(of: days) { AppSettings.retentionDays = days }
+            .onChange(of: days) {
+                AppSettings.retentionDays = days
+                reloadStorageState()
+            }
             LabeledContent("Audio on this Mac") {
                 HStack {
-                    Text(size.formatted(.byteCount(style: .file)))
+                    switch sizeState {
+                    case .calculating:
+                        ProgressView().controlSize(.small)
+                        Text("Calculating…").foregroundStyle(.secondary)
+                    case .loaded(let bytes):
+                        Text(bytes.formatted(.byteCount(style: .file)))
+                    case .partial(let bytes, let errors):
+                        Text("\(bytes.formatted(.byteCount(style: .file))) (\(errors.count) unreadable)")
+                            .foregroundStyle(.secondary)
+                    case .failed(let message):
+                        Text(message).foregroundStyle(.red)
+                    }
                     MoreMenu {
                         Button("Show in Finder", action: showInFinder)
                         Divider()
-                        Button("Delete audio…", role: .destructive) { isConfirmingDeletion = true }
-                            .disabled(size == 0)
+                        Button(isCleaning ? "Deleting audio…" : "Delete audio…", role: .destructive) {
+                            isConfirmingDeletion = true
+                        }
+                        .disabled(isCleaning || sizeState == .calculating || sizeState.bytes == 0)
                     }
                 }
             }
@@ -46,8 +67,101 @@ struct RecordingsSection: View {
                 .foregroundStyle(.secondary)
         }
 
+        if !keptRecordings.isEmpty {
+            Section("Kept Recordings") {
+                ForEach(keptRecordings) { item in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                            if item.wouldExpireOnNextCleanup {
+                                Text("Past retention: will expire at the next cleanup if revoked.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Excluded from automatic cleanup.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button("Stop keeping") {
+                            if item.wouldExpireOnNextCleanup {
+                                revokingKept = item
+                            } else {
+                                RecordingStorage.setKept(false, for: item.id)
+                                reloadStorageState()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !expiringFailed.isEmpty {
+            Section("Failed Recordings Expiring Soon") {
+                ForEach(expiringFailed) { item in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                            let expiry = item.warning.expiresAt.formatted(date: .abbreviated, time: .shortened)
+                            let detail: String = switch item.warning.failedPhase {
+                            case .transcription:
+                                String(localized: "Transcript missing · audio expires \(expiry)")
+                            case .summary:
+                                String(localized: "Summary failed (Transcript saved) · audio expires \(expiry)")
+                            }
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Keep audio") {
+                            RecordingStorage.setKept(true, for: item.id)
+                            reloadStorageState()
+                        }
+                    }
+                }
+            }
+        }
+
         Section {
-            Toggle("Keep a Summary log", isOn: $keepSummaryLog)
+            Toggle(
+                "Keep a Summary log",
+                isOn: Binding(
+                    get: { summaryLogPolicy.permanentEnabled },
+                    set: { enabled in
+                        summaryLogPolicy.permanentEnabled = enabled
+                        if enabled {
+                            summaryLogPolicy.temporaryUntil = nil
+                            summaryLogPolicy.previousChoice = nil
+                        }
+                        AppSettings.summaryLogPolicy = summaryLogPolicy
+                    }
+                )
+            )
+            if let until = summaryLogPolicy.temporaryUntil, summaryLogPolicy.isTemporarilyActive() {
+                HStack {
+                    Text("Temporarily on until \(until.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Stop now") {
+                        summaryLogPolicy.cancelTemporary()
+                        AppSettings.summaryLogPolicy = summaryLogPolicy
+                    }
+                }
+            } else if !summaryLogPolicy.permanentEnabled {
+                HStack {
+                    Text("Need to debug a Template? Turn logging on temporarily.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Enable for 24 hours") {
+                        summaryLogPolicy.enableTemporarily(for: 24 * 3600)
+                        AppSettings.summaryLogPolicy = summaryLogPolicy
+                    }
+                }
+            }
             LabeledContent("Summary log") {
                 HStack {
                     Text(summaryLogSize.formatted(.byteCount(style: .file)))
@@ -59,24 +173,51 @@ struct RecordingsSection: View {
                     }
                 }
             }
+        } header: {
+            Text("Summary Log")
         } footer: {
-            Text("Saves what was sent to the model and its replies in ~/.takku/summary-log (up to 5 MB, oldest first) to help you improve your Templates.")
+            Text("Stores full Summary requests (Transcript, Template, Personal notes) and replies in ~/.takku/summary-log (up to 5 MB, oldest removed first). Independent of audio retention; turning it off keeps existing entries until you delete them.")
                 .foregroundStyle(.secondary)
         }
-        .onAppear {
-            size = RecordingStorage.audioSize()
-            summaryLogSize = SummaryLogStorage.size()
-        }
+        .onAppear { reloadStorageState() }
         .confirmationDialog(
-            String(localized: "Delete the audio of all concluded Meetings?"),
+            String(localized: "Delete the audio of concluded Meetings?"),
             isPresented: $isConfirmingDeletion
         ) {
             Button("Delete audio", role: .destructive) {
-                cleanupProblems = RecordingStorage.deleteAudio(olderThanDays: 0)
-                size = RecordingStorage.audioSize()
+                guard !isCleaning else { return }
+                isCleaning = true
+                Task {
+                    defer { isCleaning = false }
+                    if let result = await RecordingStorage.deleteAudioAsync(olderThanDays: 0, respectKeepList: true) {
+                        cleanupProblems = result.problems
+                    }
+                    await reloadStorageStateAsync()
+                }
             }
         } message: {
-            Text("It cannot be undone. Meetings being recorded or processed are not touched.")
+            if keptRecordings.isEmpty {
+                Text("It cannot be undone. Meetings being recorded or processed are not touched.")
+            } else {
+                Text("It cannot be undone. \(keptRecordings.count) kept Recording(s) and Meetings being recorded or processed are not touched.")
+            }
+        }
+        .confirmationDialog(
+            String(localized: "Stop keeping \"\(revokingKept?.title ?? "")\"?"),
+            isPresented: Binding(
+                get: { revokingKept != nil },
+                set: { if !$0 { revokingKept = nil } }
+            )
+        ) {
+            Button("Stop keeping", role: .destructive) {
+                if let item = revokingKept {
+                    RecordingStorage.setKept(false, for: item.id)
+                    reloadStorageState()
+                }
+                revokingKept = nil
+            }
+        } message: {
+            Text("This Recording is already past the retention period and will be deleted at the next automatic cleanup. Revoking now does not delete the audio immediately.")
         }
         .confirmationDialog(
             String(localized: "Delete the Summary log?"),
@@ -89,6 +230,19 @@ struct RecordingsSection: View {
         } message: {
             Text("It cannot be undone. Notes and Transcripts in the notes folder are not touched.")
         }
+    }
+
+    private func reloadStorageState() {
+        sizeState = .calculating
+        Task { await reloadStorageStateAsync() }
+    }
+
+    private func reloadStorageStateAsync() async {
+        sizeState = await RecordingStorage.audioSizeAsync()
+        keptRecordings = RecordingStorage.keptRecordings(days: days)
+        expiringFailed = RecordingStorage.expiringFailedRecordings(days: days).allAtRisk
+        summaryLogPolicy = AppSettings.summaryLogPolicy
+        summaryLogSize = SummaryLogStorage.size()
     }
 
     /// The usual choices, and the current one if it was set to another number before.

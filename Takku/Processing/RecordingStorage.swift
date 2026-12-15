@@ -5,99 +5,212 @@ import TakkuCore
 /// or when the user asks from Settings.
 @MainActor
 enum RecordingStorage {
+    static let coordinator = RecordingStorageCoordinator()
+
+    struct KeptRecording: Identifiable, Equatable {
+        let id: UUID
+        let title: String
+        let retainedSince: Date
+        let wouldExpireOnNextCleanup: Bool
+        let hasAudio: Bool
+    }
+
+    struct ExpiringRecording: Identifiable, Equatable {
+        let warning: Retention.ExpiryWarning
+        let title: String
+        var id: UUID { warning.takkuID }
+    }
+
     /// Whether the Recording folder still has its audio (it is deleted after the retention days).
     static func hasAudio(_ directory: URL) -> Bool {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.contains { $0.pathExtension == "m4a" }
     }
 
-    /// Deletes the audio files of concluded Recordings older than `days` days (0: all of them; `nil`: none),
-    /// with the transcription caches and the Screenshots already in the Vault. Meetings still
-    /// pending are kept. The manifests stay: the Meeting stays among the recent ones and Retry
-    /// makes the Summary again from the Transcript in the Vault. The local `transcript.md` is
-    /// deleted too, unless it is the only copy left (Meetings processed without a Vault).
-    /// Folders already cleaned are skipped without reading anything else: the manifests stay
-    /// forever, so the Vault is read only for those that still have a local Transcript.
-    /// Returns damaged state that made cleanup skip a Recording; its audio is always preserved.
+    /// Deletes recognized audio, caches, and Vault-verified local copies (Transcript and Screenshots)
+    /// of concluded Recordings older than `days` days (0: all concluded; `nil`: none).
+    /// Manifests, unknown files, pending Meetings, kept Recordings (when `respectKeepList` is true),
+    /// and unverified copies are always preserved.
     @discardableResult
-    static func deleteAudio(olderThanDays days: Int?) -> [String] {
-        guard days != nil else { return [] }
-        var problems: [String] = []
-        let manifests = Set([Recording.fileName, ProcessingRecord.fileName] + Track.allCases.map(Segment.listFileName(for:)))
-        let folders = (try? FileManager.default.contentsOfDirectory(
-            at: MeetingRecorder.recordingsDirectory, includingPropertiesForKeys: nil
-        )) ?? []
-        var filesByID: [UUID: [URL]] = [:]
-        let items = folders.compactMap { folder -> Retention.Item? in
-            guard let takkuID = UUID(uuidString: folder.lastPathComponent) else { return nil }
-            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-            guard files.contains(where: { !manifests.contains($0.lastPathComponent) }) else { return nil }
-            filesByID[takkuID] = files
-            do {
-                let record = try ProcessingRecord.load(fromFolder: folder)
-                guard record.takkuID == takkuID else {
-                    problems.append(String(localized: "Processing state belongs to another Meeting in \(folder.lastPathComponent). Audio kept."))
-                    return nil
-                }
-                // An imported file keeps its original date in the Meeting note and calendar, but its
-                // local copy must get a full retention period from when it was imported.
-                let retainedSince = record.importedAt
-                    ?? (try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate)
-                    ?? record.startedAt
-                return Retention.Item(takkuID: takkuID, startedAt: retainedSince, status: record.status)
-            } catch {
-                let manifest = folder.appending(path: ProcessingRecord.fileName)
-                let problem = if FileManager.default.fileExists(atPath: manifest.path(percentEncoded: false)) {
-                    String(localized: "Processing state is unreadable in \(folder.lastPathComponent): \(error.localizedDescription) Audio kept.")
-                } else {
-                    String(localized: "Processing state is missing in \(folder.lastPathComponent). Audio kept.")
-                }
-                problems.append(problem)
-                return nil
-            }
-        }
+    static func deleteAudio(
+        olderThanDays days: Int?,
+        keepIDs: Set<UUID> = [],
+        respectKeepList: Bool = true
+    ) -> RecordingCleanup.Result {
         let vault = Vault.configured
-        // Read once, and only if an expired folder still has its local Transcript.
         var vaultTranscripts: [UUID: [URL]]?
-        for takkuID in Retention.expired(items, now: Date(), days: days) {
-            let folder = MeetingProcessor.directory(for: takkuID)
-            do {
-                let recording = try Recording.load(fromFolder: folder)
-                guard recording.meetingID == takkuID else {
-                    problems.append(String(localized: "Recording manifest belongs to another Meeting in \(folder.lastPathComponent). Audio kept."))
-                    continue
+
+        return RecordingCleanup.clean(
+            recordingsDirectory: MeetingRecorder.recordingsDirectory,
+            olderThanDays: days,
+            now: Date(),
+            keepIDs: keepIDs,
+            respectKeepList: respectKeepList,
+            vaultScreenshotsFolder: vault?.screenshotsFolder,
+            hasVerifiedVaultTranscript: { takkuID, record in
+                guard let vault else { return .success(false) }
+                if vaultTranscripts == nil { vaultTranscripts = vault.transcriptsByTakkuID() }
+                let matches = vaultTranscripts?[takkuID] ?? []
+                if matches.count == 1 {
+                    return .success(true)
                 }
-            } catch {
-                problems.append(String(localized: "Recording manifest is unreadable in \(folder.lastPathComponent): \(error.localizedDescription) Audio kept."))
-                continue
-            }
-            let files = filesByID[takkuID] ?? []
-            var kept = manifests
-            if files.contains(where: { $0.lastPathComponent == Transcript.recordingCopyFileName }) {
-                var hasVaultTranscript = false
-                if let vault {
-                    if vaultTranscripts == nil { vaultTranscripts = vault.transcriptsByTakkuID() }
-                    let matches = vaultTranscripts?[takkuID] ?? []
-                    if matches.count == 1 {
-                        hasVaultTranscript = true
-                    } else if matches.count > 1 {
-                        do {
-                            // Sync copies: the note's Transcript link may still tell which one is its own.
-                            let expectedNote = (try? ProcessingRecord.load(fromFolder: folder))?.noteURL ?? nil
-                            hasVaultTranscript = try vault.findTranscript(takkuID: takkuID, expectedNote: expectedNote) != nil
-                        } catch {
-                            // An ambiguous Vault copy must not make Takku delete the only known-safe one.
-                            problems.append(error.localizedDescription)
-                        }
+                if matches.count > 1 {
+                    do {
+                        return .success(try vault.findTranscript(takkuID: takkuID, expectedNote: record.noteURL) != nil)
+                    } catch {
+                        return .failure(error)
                     }
                 }
-                if !hasVaultTranscript { kept.insert(Transcript.recordingCopyFileName) }
+                return .success(false)
             }
-            for file in files where !kept.contains(file.lastPathComponent) {
-                try? FileManager.default.removeItem(at: file)
-            }
+        )
+    }
+
+    static func isKept(_ takkuID: UUID) -> Bool {
+        let folder = MeetingProcessor.directory(for: takkuID)
+        return (try? ProcessingRecord.load(fromFolder: folder))?.isKeptFromExpiry ?? false
+    }
+
+    @discardableResult
+    static func setKept(_ kept: Bool, for takkuID: UUID) -> Bool {
+        let folder = MeetingProcessor.directory(for: takkuID)
+        guard var record = try? ProcessingRecord.load(fromFolder: folder) else { return false }
+        record.keepRecording = kept ? true : nil
+        do {
+            try record.save(inFolder: folder)
+            return true
+        } catch {
+            return false
         }
-        return problems
+    }
+
+    static func retainedSince(for record: ProcessingRecord, in folder: URL) -> Date {
+        record.importedAt
+            ?? (try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate)
+            ?? record.startedAt
+    }
+
+    static func wouldExpireIfUnkept(_ takkuID: UUID, days: Int?, now: Date = Date()) -> Bool {
+        let folder = MeetingProcessor.directory(for: takkuID)
+        guard let record = try? ProcessingRecord.load(fromFolder: folder) else { return false }
+        return Retention.isExpired(retainedSince: retainedSince(for: record, in: folder), now: now, days: days)
+    }
+
+    private static func displayTitle(for record: ProcessingRecord) -> String {
+        record.noteURL?.deletingPathExtension().lastPathComponent
+            ?? record.noteTitle
+            ?? record.startedAt.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    /// All Recordings explicitly kept from automatic expiration, even if older than the 5 recent ones.
+    static func keptRecordings(days: Int?, now: Date = Date()) -> [KeptRecording] {
+        let folders = (try? FileManager.default.contentsOfDirectory(
+            at: MeetingRecorder.recordingsDirectory, includingPropertiesForKeys: [.isDirectoryKey]
+        )) ?? []
+        var kept: [KeptRecording] = []
+        for folder in folders {
+            guard let id = UUID(uuidString: folder.lastPathComponent),
+                  let record = try? ProcessingRecord.load(fromFolder: folder),
+                  record.takkuID == id,
+                  record.isKeptFromExpiry
+            else { continue }
+            let since = retainedSince(for: record, in: folder)
+            kept.append(KeptRecording(
+                id: id,
+                title: displayTitle(for: record),
+                retainedSince: since,
+                wouldExpireOnNextCleanup: Retention.isExpired(retainedSince: since, now: now, days: days),
+                hasAudio: hasAudio(folder)
+            ))
+        }
+        return kept.sorted { $0.retainedSince > $1.retainedSince }
+    }
+
+    /// Failed Recordings approaching expiration, distinguishing missing Transcript from failed Summary.
+    static func expiringFailedRecordings(
+        days: Int?,
+        now: Date = Date(),
+        warnedIDs: Set<UUID> = []
+    ) -> (allAtRisk: [ExpiringRecording], newlyWarned: [ExpiringRecording]) {
+        guard let days, days > 0 else { return ([], []) }
+        let folders = (try? FileManager.default.contentsOfDirectory(
+            at: MeetingRecorder.recordingsDirectory, includingPropertiesForKeys: [.isDirectoryKey]
+        )) ?? []
+        let vault = Vault.configured
+        var vaultTranscripts: [UUID: [URL]]?
+        var titlesByID: [UUID: String] = [:]
+        var candidates: [Retention.FailedCandidate] = []
+
+        for folder in folders {
+            guard let id = UUID(uuidString: folder.lastPathComponent),
+                  let record = try? ProcessingRecord.load(fromFolder: folder),
+                  record.takkuID == id,
+                  case .failed = record.status
+            else { continue }
+            let audioPresent = hasAudio(folder)
+            guard audioPresent else { continue }
+            let localTranscript = folder.appending(path: Transcript.recordingCopyFileName)
+            var transcriptPresent = FileManager.default.fileExists(atPath: localTranscript.path(percentEncoded: false))
+            if !transcriptPresent, let vault {
+                if vaultTranscripts == nil { vaultTranscripts = vault.transcriptsByTakkuID() }
+                transcriptPresent = !(vaultTranscripts?[id] ?? []).isEmpty
+            }
+            titlesByID[id] = displayTitle(for: record)
+            candidates.append(Retention.FailedCandidate(
+                takkuID: id,
+                retainedSince: retainedSince(for: record, in: folder),
+                status: record.status,
+                hasAudio: audioPresent,
+                hasTranscript: transcriptPresent,
+                isKept: record.isKeptFromExpiry
+            ))
+        }
+
+        let evaluated = Retention.expiringFailed(candidates, now: now, days: days, warnedIDs: warnedIDs)
+        let allAtRisk = evaluated.allAtRisk.map { ExpiringRecording(warning: $0, title: titlesByID[$0.takkuID] ?? String(localized: "Meeting")) }
+        let newlyWarned = evaluated.newlyWarned.map { ExpiringRecording(warning: $0, title: titlesByID[$0.takkuID] ?? String(localized: "Meeting")) }
+        return (allAtRisk, newlyWarned)
+    }
+
+    /// Runs cleanup off the main thread via the serialized coordinator. Returns `nil` if another
+    /// cleanup is already running.
+    static func deleteAudioAsync(
+        olderThanDays days: Int?,
+        activeProtectedIDs: Set<UUID> = [],
+        respectKeepList: Bool = true
+    ) async -> RecordingCleanup.Result? {
+        let recordingsDirectory = MeetingRecorder.recordingsDirectory
+        let vault = Vault.configured
+        let vaultScreenshotsFolder = vault?.screenshotsFolder
+
+        return await coordinator.clean(
+            recordingsDirectory: recordingsDirectory,
+            olderThanDays: days,
+            now: Date(),
+            activeProtectedIDs: activeProtectedIDs,
+            respectKeepList: respectKeepList,
+            vaultScreenshotsFolder: vaultScreenshotsFolder,
+            hasVerifiedVaultTranscript: { takkuID, record in
+                guard let vault else { return .success(false) }
+                let matches = vault.transcriptsByTakkuID()[takkuID] ?? []
+                if matches.count == 1 {
+                    return .success(true)
+                }
+                if matches.count > 1 {
+                    do {
+                        return .success(try vault.findTranscript(takkuID: takkuID, expectedNote: record.noteURL) != nil)
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+                return .success(false)
+            }
+        )
+    }
+
+    /// Computes total audio bytes off the main thread, distinguishing zero bytes from partial errors.
+    static func audioSizeAsync() async -> RecordingStorageCoordinator.SizeState {
+        await coordinator.audioSize(in: MeetingRecorder.recordingsDirectory)
     }
 
     /// Bytes of audio kept, shown in Settings.

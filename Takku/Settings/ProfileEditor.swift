@@ -149,6 +149,20 @@ struct ProfileEditor: View {
             // Back from Terminal after the CLI's login.
             Task { await checkAgentCLI(refreshModels: false) }
         }
+
+        Section("Data & privacy") {
+            let disclosure = ProviderDataDisclosure.describe(profile)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(disclosure.transcription)
+                Text(disclosure.destinationSummary)
+                Text("Sent to Provider: \(disclosure.dataSent)")
+                Text(disclosure.residencyNote)
+                Text(disclosure.screenshotsNote)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     /// Apple Intelligence has nothing to configure: the model and its context are the system's.
@@ -375,36 +389,38 @@ struct ProfileEditor: View {
         LabeledContent("Model") {
             PasteableTextField(placeholder: String(localized: "e.g. mistral-medium-latest"), text: $profile.model)
         }
-        TextField("Max context (tokens)", value: $profile.maxContextTokens, format: .number)
-        Picker("Reasoning", selection: $profile.reasoning) {
-            Text("Model default").tag(ProviderProfile.ReasoningEffort?.none)
-            ForEach(ProviderProfile.ReasoningEffort.allCases, id: \.self) { effort in
-                Text(effort.displayName).tag(ProviderProfile.ReasoningEffort?.some(effort))
+        DisclosureGroup("Advanced") {
+            TextField("Max context (tokens)", value: $profile.maxContextTokens, format: .number)
+            Picker("Reasoning", selection: $profile.reasoning) {
+                Text("Model default").tag(ProviderProfile.ReasoningEffort?.none)
+                ForEach(ProviderProfile.ReasoningEffort.allCases, id: \.self) { effort in
+                    Text(effort.displayName).tag(ProviderProfile.ReasoningEffort?.some(effort))
+                }
             }
-        }
-        LabeledContent("Extra parameters") {
-            PasteableTextField(
-                placeholder: String(localized: "JSON, e.g. {\"reasoning_effort\": \"xhigh\"}"),
-                text: $extraParameters, isCode: true
-            )
-        }
-        .onChange(of: extraParameters) { saveExtraParameters() }
-        if let extraParametersProblem {
-            Text(extraParametersProblem).foregroundStyle(.red)
-        } else {
-            Text("Added to every request as written; each key replaces what Takku sends for it. For what a model needs beyond the Reasoning menu: see the provider's documentation.")
+            LabeledContent("Extra parameters") {
+                PasteableTextField(
+                    placeholder: String(localized: "JSON, e.g. {\"reasoning_effort\": \"xhigh\"}"),
+                    text: $extraParameters, isCode: true
+                )
+            }
+            .onChange(of: extraParameters) { saveExtraParameters() }
+            if let extraParametersProblem {
+                Text(extraParametersProblem).foregroundStyle(.red)
+            } else {
+                Text("Added to every request as written; each key replaces what Takku sends for it. For what a model needs beyond the Reasoning menu: see the provider's documentation.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            // An exception: almost every provider takes Chat Completions.
+            Toggle("Use the Responses API", isOn: Binding(
+                get: { profile.api == .responses },
+                set: { profile.api = $0 ? .responses : .chatCompletions; saveExtraParameters() }
+            ))
+            .controlSize(.small)
+            Text("Only for providers and models that need it, such as some OpenAI models.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        // An exception: almost every provider takes Chat Completions.
-        Toggle("Use the Responses API", isOn: Binding(
-            get: { profile.api == .responses },
-            set: { profile.api = $0 ? .responses : .chatCompletions; saveExtraParameters() }
-        ))
-        .controlSize(.small)
-        Text("Only for providers and models that need it, such as some OpenAI models.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
     }
 
     /// Saved only when valid: otherwise the field shows the problem and the Profile keeps the

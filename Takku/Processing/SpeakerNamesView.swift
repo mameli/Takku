@@ -153,7 +153,7 @@ struct SpeakerNamesView: View {
                 HStack {
                     Spacer()
                     Button("Cancel") { close() }
-                    Button("Save and Regenerate") {
+                    Button(MeetingProcessor.usableSummaryProfile(AppSettings.activeProviderProfile) != nil ? "Save and Regenerate" : "Save") {
                         guard controller.processor.saveSpeakerNames(
                             draft.names, for: draft.takkuID,
                             templateName: controller.templateName, profile: AppSettings.activeProviderProfile

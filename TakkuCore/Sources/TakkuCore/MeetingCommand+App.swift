@@ -92,6 +92,24 @@ extension MeetingCommand {
                 streams.error("takku \(command): the meeting is \(TakkuState.statusName(record.status)): wait for it to end (takku status \(id.uuidString)).")
                 return 1
             }
+            if command == "regenerate" {
+                switch profile {
+                case .transcript:
+                    streams.error("takku regenerate: choose a Summary Profile with --profile (see takku profiles); transcript only cannot regenerate a Summary.")
+                    return 1
+                case nil:
+                    guard let own = record.summaryProfile else {
+                        streams.error("takku regenerate: this meeting has no Summary Profile: choose one with --profile (see takku profiles).")
+                        return 1
+                    }
+                    guard state.profiles.contains(where: { $0.id == own.id }) else {
+                        streams.error("takku regenerate: the meeting's Summary Profile no longer exists: choose one with --profile (see takku profiles).")
+                        return 1
+                    }
+                case .profile:
+                    break
+                }
+            }
             let kind: AppRequest.Kind = command == "reprocess" ? .reprocess : .regenerate
             sent = [Sent(
                 request: AppRequest(

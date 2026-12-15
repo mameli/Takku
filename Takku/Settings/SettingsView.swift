@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import TakkuCore
 import SwiftUI
@@ -55,7 +56,7 @@ struct SettingsView: View {
             Form { RecordingsSection() }
                 .formStyle(.grouped)
                 .fittingContent()
-                .tabItem { Label("Recordings", systemImage: "internaldrive") }
+                .tabItem { Label("Storage & Privacy", systemImage: "internaldrive") }
                 .tag(SettingsTab.recordings)
             AboutTab(updates: updates)
                 .fittingContent()
@@ -110,6 +111,7 @@ private struct FittingContent: ViewModifier {
 
 private struct GeneralTab: View {
     @State private var notifications: NotificationAccess?
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Form {
@@ -119,6 +121,35 @@ private struct GeneralTab: View {
                 SuggestCallsToggle()
                 if let notifications, notifications != .allowed {
                     NotificationsRow(access: $notifications)
+                }
+            }
+
+            Section("Permissions & guide") {
+                LabeledContent("Microphone") {
+                    let allowed = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+                    HStack {
+                        Text(allowed ? "Allowed" : "Not allowed")
+                            .foregroundStyle(allowed ? Color.secondary : Color.orange)
+                        if !allowed {
+                            Button("Open System Settings…") { PrivacyPane.microphone.open() }
+                        }
+                    }
+                }
+                LabeledContent("Screenshots") {
+                    let allowed = CGPreflightScreenCaptureAccess()
+                    HStack {
+                        Text(allowed ? "Allowed" : "Optional (off)")
+                            .foregroundStyle(.secondary)
+                        if !allowed {
+                            Button("Open System Settings…") { PrivacyPane.screenRecording.open() }
+                        }
+                    }
+                }
+                LabeledContent("Welcome tour") {
+                    Button("Review tour…") {
+                        NSApplication.shared.activate()
+                        openWindow(id: WelcomeView.windowID)
+                    }
                 }
             }
 
@@ -256,8 +287,15 @@ private struct SummaryTab: View {
             } header: {
                 Text("Summary Profiles")
             } footer: {
-                Text("Where the text goes is your choice: for work meetings, use local Providers or Providers that keep data in the EU.")
-                    .foregroundStyle(.secondary)
+                let activeDisclosure = ProviderDataDisclosure.describe(
+                    profiles.first { $0.id.uuidString == activeProfileID }
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(activeDisclosure.transcription)
+                    Text(activeDisclosure.destinationSummary)
+                    Text(activeDisclosure.screenshotsNote)
+                }
+                .foregroundStyle(.secondary)
             }
 
             if let index = profiles.firstIndex(where: { $0.id == selectedProfileID }) {

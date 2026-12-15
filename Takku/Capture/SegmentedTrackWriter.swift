@@ -8,16 +8,24 @@ typealias AudioBufferHandler = @Sendable (AVAudioPCMBuffer, UInt64) -> Void
 /// Called from the audio thread when a Segment is complete on disk, with the Recording folder.
 typealias SegmentClosedHandler = @Sendable (Segment, URL) -> Void
 
+/// Called once per Track on the first write error, outside the writer lock.
+typealias TrackWriteFailureHandler = @Sendable (Track, Error) -> Void
+
 /// Converts the audio of a Track to mono 16 kHz and writes it in AAC Segments.
 ///
-/// `write` is called from the source's audio thread, `finish` from the main thread
-/// after the source has stopped: the lock serialises the two.
+/// `write` is called from the source's real-time audio thread and only copies the incoming PCM
+/// buffer onto a bounded serial writer queue, keeping format conversion, AAC compression, file
+/// rotation, and JSON manifest writes off the capture callback. `finish` drains queued buffers
+/// cleanly on the writer queue so the trailing audio is never lost.
 final class SegmentedTrackWriter: @unchecked Sendable {
     /// The Segments written and, if there was one, the error that interrupted the Track.
     struct Outcome {
         let segments: [Segment]
         let error: Error?
     }
+
+    /// Bounded queue headroom (~5.4 s at 21.3 ms/buffer) to prevent unbounded memory growth under I/O stall.
+    private static let maxPendingBuffers = 256
 
     private static var fileSettings: [String: Any] {
         [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Recording.sampleRate, AVNumberOfChannelsKey: 1]
@@ -28,6 +36,8 @@ final class SegmentedTrackWriter: @unchecked Sendable {
     private let meetingStartHostTime: UInt64
     private let segmentDuration: TimeInterval
     private let onSegmentClosed: SegmentClosedHandler
+    private let onWriteFailure: TrackWriteFailureHandler?
+    private let writerQueue: DispatchQueue
     private let outputFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32, sampleRate: Recording.sampleRate, channels: 1, interleaved: false
     )!
@@ -38,6 +48,7 @@ final class SegmentedTrackWriter: @unchecked Sendable {
     private var fileIndex: Int?
     private var firstError: Error?
     private var isFinished = false
+    private var pendingBuffers = 0
     private var lastSound: TimeInterval?
 
     /// `onSegmentClosed` fires at every Segment change; the last Segment closes with `finish`.
@@ -46,13 +57,16 @@ final class SegmentedTrackWriter: @unchecked Sendable {
         directory: URL,
         meetingStartHostTime: UInt64,
         segmentDuration: TimeInterval,
-        onSegmentClosed: @escaping SegmentClosedHandler
+        onSegmentClosed: @escaping SegmentClosedHandler,
+        onWriteFailure: TrackWriteFailureHandler? = nil
     ) {
         self.track = track
         self.directory = directory
         self.meetingStartHostTime = meetingStartHostTime
         self.segmentDuration = segmentDuration
         self.onSegmentClosed = onSegmentClosed
+        self.onWriteFailure = onWriteFailure
+        self.writerQueue = DispatchQueue(label: "app.takku.track-writer.\(track.rawValue)", qos: .userInitiated)
     }
 
     /// Segment list updated at every opening: if the app crashes before the stop,
@@ -62,15 +76,64 @@ final class SegmentedTrackWriter: @unchecked Sendable {
     }
 
     func write(_ buffer: AVAudioPCMBuffer, hostTime: UInt64) {
-        lock.withLock {
-            // A buffer can arrive from the audio thread even after the stop.
-            guard !isFinished, firstError == nil else { return }
-            do {
-                try writeLocked(buffer, hostTime: hostTime)
-            } catch {
+        let decision: (accepted: Bool, saturationError: Error?) = lock.withLock {
+            guard !isFinished, firstError == nil else { return (false, nil) }
+            guard pendingBuffers < Self.maxPendingBuffers else {
+                let error = NSError(
+                    domain: "app.takku.track-writer",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Audio writer queue saturated (disk I/O too slow)."]
+                )
                 firstError = error
+                return (false, error)
+            }
+            pendingBuffers += 1
+            return (true, nil)
+        }
+        if let saturationError = decision.saturationError {
+            onWriteFailure?(track, saturationError)
+            return
+        }
+        guard decision.accepted, let copied = Self.copyBuffer(buffer) else {
+            if decision.accepted {
+                lock.withLock { pendingBuffers = max(0, pendingBuffers - 1) }
+            }
+            return
+        }
+        nonisolated(unsafe) let queuedBuffer = copied
+        writerQueue.async { [self] in
+            let reportedError: Error? = lock.withLock {
+                defer { pendingBuffers = max(0, pendingBuffers - 1) }
+                guard firstError == nil else { return nil }
+                do {
+                    try writeLocked(queuedBuffer, hostTime: hostTime)
+                    return nil
+                } catch {
+                    firstError = error
+                    return error
+                }
+            }
+            if let reportedError {
+                onWriteFailure?(track, reportedError)
             }
         }
+    }
+
+    /// Deep-copies an audio callback buffer so the capture thread can reuse its memory immediately.
+    private static func copyBuffer(_ source: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard source.frameLength > 0,
+              let copy = AVAudioPCMBuffer(pcmFormat: source.format, frameCapacity: source.frameLength)
+        else { return nil }
+        copy.frameLength = source.frameLength
+        let srcList = UnsafeMutableAudioBufferListPointer(source.mutableAudioBufferList)
+        let dstList = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+        for i in 0..<min(srcList.count, dstList.count) {
+            guard let srcData = srcList[i].mData, let dstData = dstList[i].mData else { continue }
+            let byteCount = Int(min(srcList[i].mDataByteSize, dstList[i].mDataByteSize))
+            memcpy(dstData, srcData, byteCount)
+            dstList[i].mDataByteSize = UInt32(byteCount)
+        }
+        return copy
     }
 
     /// When the Track last received sound, in seconds from the start of the Meeting; `nil` if never.
@@ -80,11 +143,17 @@ final class SegmentedTrackWriter: @unchecked Sendable {
     }
 
     func finish() -> Outcome {
-        lock.withLock {
-            isFinished = true
+        lock.withLock { isFinished = true }
+        // Drain every buffer queued before Stop so the trailing tail is never lost.
+        writerQueue.sync {}
+        return lock.withLock {
             file?.close()
             file = nil
-            return Outcome(segments: segmenter?.segments ?? [], error: firstError)
+            let validSegments = (segmenter?.segments ?? []).filter { segment in
+                let path = directory.appending(path: segment.fileName).path(percentEncoded: false)
+                return FileManager.default.fileExists(atPath: path)
+            }
+            return Outcome(segments: validSegments, error: firstError)
         }
     }
 

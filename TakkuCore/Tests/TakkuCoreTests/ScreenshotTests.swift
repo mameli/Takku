@@ -193,8 +193,12 @@ struct ScreenshotTests {
             Full transcript: [[T]]
             """))
 
-        note.recordRegeneration(takkuID: takkuID, transcriptName: "T", summary: .transcriptOnly, screenshots: screenshots)
-        #expect(note.content.contains("""
+        var transcriptOnlyNote = MeetingNote.initial(takkuID: takkuID, startedAt: Date(timeIntervalSince1970: 1_791_117_000))
+        transcriptOnlyNote.recordProcessing(
+            takkuID: takkuID, duration: 4000, language: "en", transcriptName: "T",
+            summary: .transcriptOnly, screenshots: screenshots
+        )
+        #expect(transcriptOnlyNote.content.contains("""
             %% takku:start %%
             ### Screenshots
 

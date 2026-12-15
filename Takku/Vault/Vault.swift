@@ -255,19 +255,16 @@ struct Vault {
         MeetingNote(content: try String(contentsOf: url, encoding: .utf8))
     }
 
-    /// Edits an existing note. If Obsidian saves it between the read and the write, it is read
-    /// again and the change reapplied, so what the user just typed is not lost.
-    /// The write happens on the file itself (not replacing it): symlinks and creation date survive.
+    /// Edits an existing note atomically. If Obsidian saves it between the read and the write, it is
+    /// read again and the change reapplied, so what the user just typed is not lost. Symlink target,
+    /// creation date, and unmanaged content survive, and an interrupted write leaves the previous
+    /// complete version intact.
     func update(_ noteURL: URL, _ change: (inout MeetingNote) -> Void) throws {
-        for _ in 0..<3 {
-            let before = try Self.modificationDate(noteURL)
-            var note = MeetingNote(content: try String(contentsOf: noteURL, encoding: .utf8))
-            change(&note)
-            guard try Self.modificationDate(noteURL) == before else { continue }
-            try note.content.write(to: noteURL, atomically: false, encoding: .utf8)
-            return
+        do {
+            try NoteFileUpdater.update(noteURL, change)
+        } catch NoteFileUpdater.UpdateError.concurrentModification(let name) {
+            throw VaultError.busy(name)
         }
-        throw VaultError.busy(noteURL.lastPathComponent)
     }
 
     /// Opens a note in the Editor. Any note Takku opens replaces a pending wait to show a renamed note.

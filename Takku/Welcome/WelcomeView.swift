@@ -78,15 +78,30 @@ struct WelcomeView: View {
             switch page {
             case .permissions:
                 PermissionsSetup(state: $permissions, isBusy: isBusy)
-            case .summary:
-                SummarySetup()
-            default:
-                TranscriptionSetup(
-                    model: model,
-                    isModelReady: controller.isModelReady,
-                    progress: controller.modelMenuTitle,
-                    retry: prepareModel
+            case .processing:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        TranscriptionSetup(
+                            model: model,
+                            isModelReady: controller.isModelReady,
+                            progress: controller.modelMenuTitle,
+                            retry: prepareModel
+                        )
+                        Divider()
+                        SummarySetup()
+                    }
+                    .padding(.trailing, 4)
+                }
+            case .ready:
+                ReadinessSetup(
+                    readiness: readiness,
+                    goToPermissions: { go(to: .permissions) },
+                    goToProcessing: { go(to: .processing) },
+                    retryModel: prepareModel,
+                    exploreTour: { go(to: .howItWorks) }
                 )
+            default:
+                EmptyView()
             }
         } finish: {
             dismissWindow(id: Self.windowID)
@@ -157,6 +172,20 @@ struct WelcomeView: View {
     private var isBusy: Bool {
         controller.isInProgress || controller.processor.pendingCount > 0 || controller.importingFileName != nil
     }
+
+    private var readiness: SetupReadiness {
+        SetupReadiness.evaluate(
+            microphoneAuthorized: permissions.microphone == .authorized,
+            systemAudioReady: permissions.systemAudio,
+            vaultConfigured: AppSettings.vaultPath != nil,
+            transcriptionModelReady: controller.isModelReady,
+            transcriptionModelProgress: model.isPreparing ? (controller.modelMenuTitle ?? String(localized: "Downloading model…")) : nil,
+            transcriptionModelError: model.error,
+            summaryProfileName: AppSettings.activeProviderProfile?.displayName,
+            notificationsAuthorized: permissions.notifications == .allowed,
+            screenRecordingAuthorized: permissions.screenRecording == .on
+        )
+    }
 }
 
 extension Notification.Name {
@@ -166,13 +195,14 @@ extension Notification.Name {
 }
 
 extension WelcomeShortcuts {
-    /// The shortcuts in use; a removed one shows its default.
+    /// The shortcuts actually configured; a removed shortcut is never shown as its default.
     @MainActor static var current: Self {
-        func label(_ name: KeyboardShortcuts.Name, _ fallback: String) -> String { name.shortcut?.description ?? fallback }
+        let notSet = String(localized: "Not set")
+        func label(_ name: KeyboardShortcuts.Name) -> String { name.shortcut?.description ?? notSet }
         return Self(
-            startStop: label(.startStopMeeting, "⌃⌥⌘R"),
-            mark: label(.markMoment, "⌃⌥⌘M"),
-            screenshot: label(.takeScreenshot, "⌃⌥⌘S")
+            startStop: label(.startStopMeeting),
+            mark: label(.markMoment),
+            screenshot: label(.takeScreenshot)
         )
     }
 }
@@ -180,10 +210,17 @@ extension WelcomeShortcuts {
 // MARK: - Pages
 
 enum WelcomePage: Int, CaseIterable {
-    case welcome, howItWorks, markAndCapture, speakers, beyondCalls, permissions, transcription, summary, ready
+    case welcome, howItWorks, markAndCapture, speakers, beyondCalls, permissions, processing, ready
 
-    /// The pages that show a scene; the others are steps to do.
-    var isTour: Bool { self != .permissions && self != .transcription && self != .summary }
+    /// Primary 4-step setup flow to reach the first recording quickly.
+    static let primaryPages: [WelcomePage] = [.welcome, .permissions, .processing, .ready]
+    /// Optional illustrated feature tour preserved in full.
+    static let featureTourPages: [WelcomePage] = [.howItWorks, .markAndCapture, .speakers, .beyondCalls]
+
+    var isFeatureTour: Bool { Self.featureTourPages.contains(self) }
+
+    /// The pages that show an illustrated scene; the others are setup/summary steps.
+    var isTour: Bool { self != .permissions && self != .processing && self != .ready }
 
     var title: LocalizedStringKey {
         switch self {
@@ -192,10 +229,9 @@ enum WelcomePage: Int, CaseIterable {
         case .markAndCapture: "Mark a moment, keep a slide"
         case .speakers: "Who said what"
         case .beyondCalls: "Not only calls"
-        case .permissions: "Before the first meeting"
-        case .transcription: "Transcription"
-        case .summary: "Who writes the Summary"
-        case .ready: "All set"
+        case .permissions: "Folder & permissions"
+        case .processing: "Transcription & Summary"
+        case .ready: "Setup summary"
         }
     }
 
@@ -204,8 +240,8 @@ enum WelcomePage: Int, CaseIterable {
     var subtitle: LocalizedStringKey? {
         switch self {
         case .permissions: "Where the notes go, and what macOS asks once."
-        case .transcription: "The languages of your meetings, and the model that transcribes them on this Mac."
-        case .summary: "An AI model writes it: on your Mac, or an external one you choose."
+        case .processing: "Local transcription on this Mac, plus an optional Summary Provider."
+        case .ready: "What is ready now, what is missing, and what is optional."
         default: nil
         }
     }
@@ -218,7 +254,7 @@ enum WelcomePage: Int, CaseIterable {
         case .speakers: SpeakersScene.loop
         case .beyondCalls: BeyondCallsScene.loop
         case .ready: ReadyScene.loop
-        case .permissions, .transcription, .summary: 1
+        case .permissions, .processing: 1
         }
     }
 
@@ -231,8 +267,22 @@ enum WelcomePage: Int, CaseIterable {
         case .speakers: SpeakersScene.still
         case .beyondCalls: BeyondCallsScene.still
         case .ready: ReadyScene.still
-        case .permissions, .transcription, .summary: 0
+        case .permissions, .processing: 0
         }
+    }
+
+    var previousPage: WelcomePage? {
+        let sequence = isFeatureTour ? Self.featureTourPages : Self.primaryPages
+        guard let idx = sequence.firstIndex(of: self) else { return nil }
+        if idx > 0 { return sequence[idx - 1] }
+        return isFeatureTour ? .welcome : nil
+    }
+
+    var nextPage: WelcomePage? {
+        let sequence = isFeatureTour ? Self.featureTourPages : Self.primaryPages
+        guard let idx = sequence.firstIndex(of: self) else { return nil }
+        if idx + 1 < sequence.count { return sequence[idx + 1] }
+        return isFeatureTour ? .permissions : nil
     }
 }
 
@@ -251,7 +301,7 @@ struct WelcomeContent: View {
                 case .markAndCapture: MarkAndCaptureScene(t: t, shortcuts: shortcuts)
                 case .speakers: SpeakersScene(t: t)
                 case .beyondCalls: BeyondCallsScene(t: t)
-                case .ready, .permissions, .transcription, .summary: ReadyScene(t: t, shortcuts: shortcuts)
+                case .ready, .permissions, .processing: ReadyScene(t: t, shortcuts: shortcuts)
                 }
             }
             .frame(width: WelcomeStage.size.width, height: WelcomeStage.size.height)
@@ -282,7 +332,7 @@ struct WelcomeContent: View {
         case .markAndCapture: MarkAndCaptureScene.beats(shortcuts)
         case .speakers: SpeakersScene.beats
         case .beyondCalls: BeyondCallsScene.beats
-        case .ready, .permissions, .transcription, .summary: ReadyScene.beats(shortcuts)
+        case .ready, .permissions, .processing: ReadyScene.beats(shortcuts)
         }
     }
 }
@@ -353,7 +403,10 @@ struct WelcomeLayout<Scene: View, Setup: View>: View {
                 }
             }
             Spacer(minLength: 0)
-            if page.rawValue < WelcomePage.permissions.rawValue {
+            if page == .welcome {
+                Button("Explore features") { go(.howItWorks) }
+                    .buttonStyle(PaperButtonStyle(isPrimary: false))
+            } else if page.isFeatureTour {
                 Button("Skip to setup") { go(.permissions) }
                     .buttonStyle(PaperButtonStyle(isPrimary: false))
             }
@@ -361,9 +414,10 @@ struct WelcomeLayout<Scene: View, Setup: View>: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 16) {
+        let displayedPages = page.isFeatureTour ? WelcomePage.featureTourPages : WelcomePage.primaryPages
+        return HStack(spacing: 16) {
             HStack(spacing: 7) {
-                ForEach(WelcomePage.allCases, id: \.self) { other in
+                ForEach(displayedPages, id: \.self) { other in
                     Button { go(other) } label: {
                         Sketch(Circle(), seed: 600 &+ UInt64(other.rawValue))
                             .pencil(other == page ? Paper.pencil : .clear, outline: other == page ? Paper.pencil : Paper.graphite.opacity(0.6))
@@ -375,7 +429,7 @@ struct WelcomeLayout<Scene: View, Setup: View>: View {
                     .accessibilityLabel(Text(other.title))
                 }
             }
-            if let modelProgress, page != .transcription {
+            if let modelProgress, page != .processing {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
                     Text(verbatim: modelProgress).font(Paper.hand(12)).foregroundStyle(Paper.graphite).lineLimit(1)
@@ -383,12 +437,12 @@ struct WelcomeLayout<Scene: View, Setup: View>: View {
                 .layoutPriority(-1)
             }
             Spacer()
-            if let previous = WelcomePage(rawValue: page.rawValue - 1) {
+            if let previous = page.previousPage {
                 Button("Back") { go(previous) }
                     .buttonStyle(PaperButtonStyle(isPrimary: false))
                     .keyboardShortcut(.leftArrow, modifiers: [])
             }
-            if let next = WelcomePage(rawValue: page.rawValue + 1) {
+            if let next = page.nextPage {
                 Button(page == .welcome ? "Get started" : "Continue") { go(next) }
                     .buttonStyle(PaperButtonStyle())
                     .keyboardShortcut(.defaultAction)
@@ -663,6 +717,96 @@ struct TranscriptionSetup: View {
     }
 }
 
+/// Final setup summary showing real readiness of required and optional prerequisites.
+private struct ReadinessSetup: View {
+    let readiness: SetupReadiness
+    let goToPermissions: () -> Void
+    let goToProcessing: () -> Void
+    let retryModel: () -> Void
+    let exploreTour: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: readiness.isReadyToRecord ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .foregroundStyle(readiness.isReadyToRecord ? Paper.green : Paper.red)
+                    Text(readiness.headline)
+                        .font(Paper.hand(20, bold: true))
+                        .foregroundStyle(Paper.ink)
+                }
+
+                ForEach(readiness.items) { item in
+                    HStack(alignment: .top, spacing: 10) {
+                        statusIcon(for: item.state)
+                            .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .font(Paper.serif(14).weight(.semibold))
+                                .foregroundStyle(Paper.ink)
+                            Text(item.detail)
+                                .font(Paper.serif(13))
+                                .foregroundStyle(Paper.text)
+                        }
+                        Spacer(minLength: 8)
+                        actionButton(for: item)
+                    }
+                }
+
+                Divider().padding(.vertical, 4)
+                HStack {
+                    Text("Want to see marks, screenshots, speakers, and imports?")
+                        .font(Paper.serif(13))
+                        .foregroundStyle(Paper.text)
+                    Spacer()
+                    Button("Explore features", action: exploreTour)
+                        .buttonStyle(PaperButtonStyle(isPrimary: false))
+                }
+            }
+            .padding(.trailing, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func statusIcon(for state: SetupReadiness.ItemState) -> some View {
+        switch state {
+        case .ready:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Paper.green)
+        case .inProgress:
+            ProgressView().controlSize(.small)
+        case .missing:
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Paper.red)
+        case .optionalOff:
+            Image(systemName: "circle.dashed").foregroundStyle(Paper.graphite)
+        }
+    }
+
+    @ViewBuilder
+    private func actionButton(for item: SetupReadiness.Item) -> some View {
+        switch item.state {
+        case .ready, .inProgress:
+            EmptyView()
+        case .missing, .optionalOff:
+            switch item.id {
+            case "microphone":
+                Button("Open Settings") { PrivacyPane.microphone.open() }
+                    .buttonStyle(PaperButtonStyle(isPrimary: false))
+            case "vault", "systemAudio", "notifications", "screenshots":
+                Button("Configure", action: goToPermissions)
+                    .buttonStyle(PaperButtonStyle(isPrimary: false))
+            case "model":
+                Button("Retry", action: retryModel)
+                    .buttonStyle(PaperButtonStyle(isPrimary: false))
+            case "summary":
+                Button("Choose", action: goToProcessing)
+                    .buttonStyle(PaperButtonStyle(isPrimary: false))
+            default:
+                EmptyView()
+            }
+        }
+    }
+}
+
 // MARK: - Render
 
 #if DEBUG
@@ -677,8 +821,7 @@ enum WelcomeRender {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for (appearance, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
             for page in WelcomePage.allCases {
-                // The Summary page twice: Takku Credit closed (0), then open on the packs (1).
-                let moments = page.isTour ? stride(from: 0.0, to: page.loop, by: page.loop / 6).map { $0 } + [page.still] : page == .summary ? [0, 1] : [0]
+                let moments = page.isTour ? stride(from: 0.0, to: page.loop, by: page.loop / 6).map { $0 } + [page.still] : [0]
                 for t in moments {
                     let view = WelcomeLayout(
                         page: page, isForward: true, shortcuts: WelcomeShortcuts(),
@@ -688,12 +831,18 @@ enum WelcomeRender {
                     } setup: { page in
                         if page == .permissions {
                             PermissionsSetup(state: .constant(PermissionsState()), isBusy: false)
-                        } else if page == .summary {
-                            SummarySetup(previewPacks: [5, 10, 20].map { price in
-                                TakkuCredit.Pack(priceEuros: Decimal(price), url: TakkuCredit.buyURL.appending(path: "\(price)"), isRecommended: price == 10)
-                            }, previewStep: t == 0 ? .closed : .buying, previewAgents: [.codex, .copilot])
-                        } else {
+                        } else if page == .processing {
                             TranscriptionSetup(model: ModelState(isPreparing: true), isModelReady: false, progress: "Downloading transcription model… 34%", retry: {})
+                        } else {
+                            ReadinessSetup(
+                                readiness: SetupReadiness.evaluate(
+                                    microphoneAuthorized: true, systemAudioReady: true, vaultConfigured: true,
+                                    transcriptionModelReady: true, transcriptionModelProgress: nil,
+                                    transcriptionModelError: nil, summaryProfileName: "Ollama",
+                                    notificationsAuthorized: true, screenRecordingAuthorized: false
+                                ),
+                                goToPermissions: {}, goToProcessing: {}, retryModel: {}, exploreTour: {}
+                            )
                         }
                     } finish: {}
                     let renderer = ImageRenderer(content: view.environment(\.colorScheme, name == "dark" ? .dark : .light))

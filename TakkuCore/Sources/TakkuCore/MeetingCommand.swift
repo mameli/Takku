@@ -34,7 +34,7 @@ public struct MeetingCommand: Sendable {
                               --notes goes in the note's Personal notes, read by the
                               Summary; --language replaces the meeting languages, e.g. de;
                               --model overrides the transcription model for this import
-          regenerate ID [--template NAME] [--profile NAME|transcript] [--no-wait]
+          regenerate ID [--template NAME] [--profile NAME] [--no-wait]
                               a new Summary from the meeting's current transcript;
                               by default with the meeting's own Template and Profile
           reprocess ID [--model ID|NAME] [--template NAME] [--profile NAME|transcript]
