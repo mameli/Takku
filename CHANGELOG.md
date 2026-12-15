@@ -4,6 +4,11 @@ What changes in each version of Takku, newest first. **Before you update** lists
 
 Takku was called Steno up to 0.2.1.
 
+## 1.22.2 (2026-12-15)
+
+- **All GitHub Copilot models shown**: Copilot's model menu now lists every picker-enabled chat model on your plan (including newer models such as Gemini 4 and GPT-6.2/6.3 that carry no policy object in Copilot's catalog) and hides deprecated models that are no longer in Copilot's picker.
+- **Updated TensorX example and Takku Credit estimates**: the TensorX example Profile now uses `deepseek/deepseek-v4.1-flash-1214`, and the welcome window's Takku Credit pack estimates match the updated pricing (about 200 / 400 / 800 meetings).
+
 ## 1.22.1 (2026-12-12)
 
 - **FluidAudio 0.18.7**: Cohere Transcribe 2.0 runs up to 5× faster with word timestamps, keeps memory flat across long Meetings and repeated processing, and uses updated 2.0 checkpoints that fix garbled output on some Apple Silicon Neural Engines (such as M2 Pro on macOS 15.6). Parakeet also recovers words that could be dropped at seams.
