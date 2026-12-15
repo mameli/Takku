@@ -1009,9 +1009,9 @@ struct AgentCLITests {
     @Test("Copilot lists the chat models the user's plan has, read from the catalog in its log, without asking any model; its auto is Default")
     func copilotModels() async throws {
         let catalog = #"""
-            [{"id":"gpt-6.1-sol","capabilities":{"type":"chat"},"policy":{"state":"disabled"},"billing":{"restricted_to":["pro_plus"]}},{"id":"gpt-6-luna","capabilities":{"type":"chat"},"policy":{"state":"enabled"}},{"id":"mai-code-1.1-flash","capabilities":{"type":"chat"},"policy":{"state":"enabled"}},{"id":"text-embedding-3-small","capabilities":{"type":"embeddings"},"policy":{"state":"enabled"}},{"id":"gpt-4o","capabilities":{"type":"chat"}},{"id":"claude-haiku-4.5","capabilities":{"type":"chat"},"policy":{"state":"enabled"}}]
+            [{"id":"gpt-6.1-sol","model_picker_enabled":true,"capabilities":{"type":"chat"},"policy":{"state":"disabled"},"billing":{"restricted_to":["pro_plus"]}},{"id":"gpt-6-luna","model_picker_enabled":true,"capabilities":{"type":"chat"},"policy":{"state":"enabled"}},{"id":"gpt-6.3-astra","model_picker_enabled":true,"capabilities":{"type":"chat"}},{"id":"mai-code-1.1-flash","model_picker_enabled":true,"capabilities":{"type":"chat"},"policy":{"state":"enabled"}},{"id":"text-embedding-3-small","model_picker_enabled":true,"capabilities":{"type":"embeddings"},"policy":{"state":"enabled"}},{"id":"gpt-4o","model_picker_enabled":false,"capabilities":{"type":"chat"}},{"id":"gpt-4.1","model_picker_enabled":false,"capabilities":{"type":"chat"},"policy":{"state":"enabled"}},{"id":"claude-haiku-4.5","model_picker_enabled":true,"capabilities":{"type":"chat"},"policy":{"state":"enabled"}}]
             """#
-        let line = try String(decoding: JSONSerialization.data(withJSONObject: ["count": 6, "models": catalog]), as: UTF8.self)
+        let line = try String(decoding: JSONSerialization.data(withJSONObject: ["count": 8, "models": catalog]), as: UTF8.self)
         let fake = try FakeCLI(.copilot, [.init(pattern: "*--model takku-lists-models*", script: """
             if [ ! -s "$call/input" ]; then
               echo 'No prompt provided. Run in an interactive terminal or provide a prompt with -p or via standard in.' >&2
@@ -1029,7 +1029,7 @@ struct AgentCLITests {
 
         let models = await fake.runner().models()
 
-        #expect(models?.map(\.name) == ["gpt-6-luna", "mai-code-1.1-flash", "claude-haiku-4.5"])
+        #expect(models?.map(\.name) == ["gpt-6-luna", "gpt-6.3-astra", "mai-code-1.1-flash", "claude-haiku-4.5"])
         let run = try #require(fake.calls.first)
         #expect(run.arguments.contains("--available-tools=takku_none"))
         #expect(run.value(after: "--log-level") == "all")

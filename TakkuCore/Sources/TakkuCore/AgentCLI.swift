@@ -152,8 +152,10 @@ public enum AgentCLI: String, CaseIterable, Sendable {
                   let models = (try? JSONSerialization.jsonObject(with: Data(listed.utf8))) as? [[String: Any]]
             else { return [] }
             return models.compactMap { model -> Model? in
-                guard (model["policy"] as? [String: Any])?["state"] as? String == "enabled",
-                      (model["capabilities"] as? [String: Any])?["type"] as? String == "chat"
+                let policy = (model["policy"] as? [String: Any])?["state"] as? String
+                guard model["model_picker_enabled"] as? Bool == true,
+                      (model["capabilities"] as? [String: Any])?["type"] as? String == "chat",
+                      policy == nil || policy == "enabled"
                 else { return nil }
                 return (model["id"] as? String).map { Model($0) }
             }
