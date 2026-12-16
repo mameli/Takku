@@ -6,12 +6,13 @@ struct ProfileRow: View {
     let profile: ProviderProfile
     let isActive: Bool
     let isSelected: Bool
+    let onEdit: () -> Void
 
     var body: some View {
-        HStack {
-            Image(systemName: isSelected ? "pencil.circle.fill" : "circle")
-                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-            VStack(alignment: .leading) {
+        HStack(spacing: 10) {
+            Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(isActive ? Color.green : .secondary)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(profile.displayName)
                 Text(caption)
                     .font(.caption)
@@ -21,7 +22,12 @@ struct ProfileRow: View {
             if isActive {
                 Text("In use").font(.caption).foregroundStyle(.green)
             }
+            Button("Edit", action: onEdit)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
         }
+        .padding(.vertical, 2)
+        .listRowBackground(isSelected ? Color.primary.opacity(0.06) : Color.clear)
     }
 
     private var caption: String {
@@ -150,18 +156,21 @@ struct ProfileEditor: View {
             Task { await checkAgentCLI(refreshModels: false) }
         }
 
-        Section("Data & privacy") {
-            let disclosure = ProviderDataDisclosure.describe(profile)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(disclosure.transcription)
-                Text(disclosure.destinationSummary)
-                Text("Sent to Provider: \(disclosure.dataSent)")
-                Text(disclosure.residencyNote)
-                Text(disclosure.screenshotsNote)
+        Section {
+            DisclosureGroup("Data & privacy") {
+                let disclosure = ProviderDataDisclosure.describe(profile)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(disclosure.transcription)
+                    Text(disclosure.destinationSummary)
+                    Text("Sent to Provider: \(disclosure.dataSent)")
+                    Text(disclosure.residencyNote)
+                    Text(disclosure.screenshotsNote)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
         }
     }
 

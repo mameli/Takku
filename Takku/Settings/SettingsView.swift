@@ -48,9 +48,8 @@ struct SettingsView: View {
             .fittingContent()
             .tabItem { Label("Transcription", systemImage: "waveform") }
             .tag(SettingsTab.transcription)
-            // The Profile editor is long: this tab keeps a fixed height and scrolls.
             SummaryTab()
-                .frame(width: Self.width, height: Self.maxHeight)
+                .fittingContent()
                 .tabItem { Label("Summary", systemImage: "sparkles") }
                 .tag(SettingsTab.summary)
             Form { RecordingsSection() }
@@ -259,52 +258,81 @@ private struct NotesTab: View {
     }
 }
 
-/// The Summary Profiles: the list, adding and deleting them, and the editor of the selected one.
+/// The Summary Profiles: compact list with drill-in profile editor, keeping Settings clean.
 private struct SummaryTab: View {
     @State private var profiles = AppSettings.summaryProfiles
     @AppStorage(AppSettings.activeProviderProfileKey) private var activeProfileID = ""
     @State private var selectedProfileID = AppSettings.activeProviderProfile?.id ?? AppSettings.summaryProfiles.first?.id
-    @State private var confirmsCreditDeletion = false
+    @State private var editingProfileID: UUID?
+    @State private var deletingProfileID: UUID?
     private let request = SettingsRequest.shared
 
     var body: some View {
         Form {
-            Section {
-                if profiles.isEmpty {
-                    Text("No Profile yet. Add one to generate Summaries.")
-                        .foregroundStyle(.secondary)
+            if let editID = editingProfileID,
+               let index = profiles.firstIndex(where: { $0.id == editID }) {
+                Section {
+                    HStack {
+                        Button {
+                            editingProfileID = nil
+                        } label: {
+                            Label("Summary Profiles", systemImage: "chevron.left")
+                        }
+                        .keyboardShortcut(.escape, modifiers: [])
+                        Spacer()
+                        Button(role: .destructive) {
+                            deletingProfileID = editID
+                        } label: {
+                            Label("Remove…", systemImage: "trash")
+                        }
+                    }
                 }
-                ForEach(profiles) { profile in
-                    ProfileRow(
-                        profile: profile,
-                        isActive: profile.id.uuidString == activeProfileID,
-                        isSelected: profile.id == selectedProfileID
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture { selectedProfileID = profile.id }
-                }
-                addAndDelete
-            } header: {
-                Text("Summary Profiles")
-            } footer: {
-                let activeDisclosure = ProviderDataDisclosure.describe(
-                    profiles.first { $0.id.uuidString == activeProfileID }
-                )
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(activeDisclosure.transcription)
-                    Text(activeDisclosure.destinationSummary)
-                    Text(activeDisclosure.screenshotsNote)
-                }
-                .foregroundStyle(.secondary)
-            }
 
-            if let index = profiles.firstIndex(where: { $0.id == selectedProfileID }) {
                 ProfileEditor(
                     profile: $profiles[index],
                     isActive: profiles[index].id.uuidString == activeProfileID,
                     activate: { activeProfileID = profiles[index].id.uuidString }
                 )
                 .id(profiles[index].id)
+            } else {
+                Section {
+                    if profiles.isEmpty {
+                        Text("No Profile yet. Add one to generate Summaries.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(profiles) { profile in
+                        ProfileRow(
+                            profile: profile,
+                            isActive: profile.id.uuidString == activeProfileID,
+                            isSelected: profile.id == selectedProfileID,
+                            onEdit: {
+                                selectedProfileID = profile.id
+                                editingProfileID = profile.id
+                            }
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) {
+                            selectedProfileID = profile.id
+                            editingProfileID = profile.id
+                        }
+                        .onTapGesture {
+                            selectedProfileID = profile.id
+                        }
+                    }
+                    addAndDelete
+                } header: {
+                    Text("Summary Profiles")
+                } footer: {
+                    let activeDisclosure = ProviderDataDisclosure.describe(
+                        profiles.first { $0.id.uuidString == activeProfileID }
+                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(activeDisclosure.transcription)
+                        Text(activeDisclosure.destinationSummary)
+                        Text(activeDisclosure.screenshotsNote)
+                    }
+                    .foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
@@ -312,11 +340,31 @@ private struct SummaryTab: View {
         .task { await warmAgentModels() }
         .onChange(of: request.opensNewProfile) { addProfileIfRequested() }
         .onChange(of: profiles) { AppSettings.summaryProfiles = profiles }
-        .confirmationDialog("Delete the Takku Credit Profile?", isPresented: $confirmsCreditDeletion) {
-            Button("Delete", role: .destructive, action: deleteSelectedProfile)
+        .confirmationDialog(
+            deletingProfile?.isTakkuCredit == true
+                ? String(localized: "Delete the Takku Credit Profile?")
+                : String(localized: "Delete \"\(deletingProfile?.displayName ?? "")\"?"),
+            isPresented: Binding(
+                get: { deletingProfileID != nil },
+                set: { if !$0 { deletingProfileID = nil } }
+            )
+        ) {
+            Button("Delete", role: .destructive) {
+                if let id = deletingProfileID { deleteProfile(id) }
+                deletingProfileID = nil
+            }
         } message: {
-            Text("The key leaves this Mac, the credit stays with it: keep the email with the key to paste it again.")
+            if deletingProfile?.isTakkuCredit == true {
+                Text("The key leaves this Mac, the credit stays with it: keep the email with the key to paste it again.")
+            } else {
+                Text("Its API key (if any) will also be removed from the Keychain.")
+            }
         }
+    }
+
+    private var deletingProfile: ProviderProfile? {
+        guard let id = deletingProfileID else { return nil }
+        return profiles.first { $0.id == id }
     }
 
     /// + and − under the list, as in the Mac's own lists. The + offers Takku Credit while there is
@@ -356,6 +404,11 @@ private struct SummaryTab: View {
             IconButton(title: "Delete Profile", systemImage: "minus", action: askToDeleteSelectedProfile)
                 .disabled(selectedProfileID == nil)
             Spacer()
+            Button("Edit Profile") {
+                editingProfileID = selectedProfileID
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(selectedProfileID == nil)
         }
     }
 
@@ -367,7 +420,10 @@ private struct SummaryTab: View {
         profiles = AppSettings.summaryProfiles
         if let id = request.selectsProfile {
             request.selectsProfile = nil
-            if profiles.contains(where: { $0.id == id }) { selectedProfileID = id }
+            if profiles.contains(where: { $0.id == id }) {
+                selectedProfileID = id
+                editingProfileID = id
+            }
         }
         if profiles.isEmpty { addProfile() }
     }
@@ -380,38 +436,45 @@ private struct SummaryTab: View {
         // The user activates it with "Use for Summaries" once it works.
         profiles.append(profile)
         selectedProfileID = profile.id
+        editingProfileID = profile.id
     }
 
     private func addTakkuCredit() {
         let profile = ProviderProfile.takkuCredit()
         profiles.insert(profile, at: 0)
         selectedProfileID = profile.id
+        editingProfileID = profile.id
     }
 
     private func addAppleIntelligence() {
         let profile = AppleIntelligence.profile(contextTokens: AppleIntelligenceModel.contextTokens)
         profiles.append(profile)
         selectedProfileID = profile.id
+        editingProfileID = profile.id
     }
 
     /// Not made active: it needs Ollama running, or an API key.
     private func addExample(_ profile: ProviderProfile) {
         profiles.append(profile)
         selectedProfileID = profile.id
+        editingProfileID = profile.id
     }
 
     private func addAgentCLI(_ cli: AgentCLI) {
         let profile = cli.profile()
         profiles.append(profile)
         selectedProfileID = profile.id
+        editingProfileID = profile.id
     }
 
-    /// The Takku Credit key is money: deleting it asks first.
+    /// Deleting from the list asks confirmation for Takku Credit (money) or directly removes;
+    /// removing from inside the editor always confirms.
     private func askToDeleteSelectedProfile() {
-        if profiles.first(where: { $0.id == selectedProfileID })?.isTakkuCredit == true {
-            confirmsCreditDeletion = true
+        guard let id = selectedProfileID else { return }
+        if profiles.first(where: { $0.id == id })?.isTakkuCredit == true {
+            deletingProfileID = id
         } else {
-            deleteSelectedProfile()
+            deleteProfile(id)
         }
     }
 
@@ -440,11 +503,11 @@ private struct SummaryTab: View {
         }
     }
 
-    private func deleteSelectedProfile() {
-        guard let id = selectedProfileID else { return }
+    private func deleteProfile(_ id: UUID) {
         Keychain.deleteAPIKey(for: id)
         profiles.removeAll { $0.id == id }
         if activeProfileID == id.uuidString { activeProfileID = "" }
-        selectedProfileID = profiles.first?.id
+        if editingProfileID == id { editingProfileID = nil }
+        if selectedProfileID == id { selectedProfileID = profiles.first?.id }
     }
 }
