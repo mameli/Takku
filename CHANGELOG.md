@@ -4,6 +4,14 @@ What changes in each version of Takku, newest first. **Before you update** lists
 
 Takku was called Steno up to 0.2.1.
 
+## 1.22.3 (2026-12-17)
+
+- **Safer Regeneration, note saving, and cleanup**: *Regenerate Summary* never overwrites an existing Summary when *Transcript only* or a deleted Profile is selected; Meeting note updates are now atomic and conflict-aware (preserving symlinks, creation dates, and concurrent edits in Obsidian); automatic cleanup and *Delete audio* only remove recognized audio, caches, and Vault-verified copies of Transcripts and Screenshots.
+- **Immediate Track warnings and smoother recording**: Takku now alerts immediately if a Track stops writing audio (distinct from silence) and offloads audio conversion, AAC encoding, and Segment rotation off the real-time capture callbacks.
+- **Keep audio and expiry warnings**: individual Recordings can be excluded from automatic retention (*Keep audio*), and failed Recordings approaching expiration surface their expiry date and recovery options in the menu and Settings.
+- **Faster menu, live Track status, and actionable errors**: recent meetings load from a background index without blocking menu opening, impossible actions are hidden, live Microphone and System audio status appear in the menu during recording, and errors open a full keyboard-accessible *Error Details* window with sanitized copyable details.
+- **Cleaner Settings and shorter onboarding**: *Settings → Summary* now uses a compact profile list with a drill-in editor, collapsible *Advanced* and *Data & privacy* disclosures; *Storage & Privacy* calculates space and cleans audio asynchronously and adds a 24-hour temporary Summary log option (opt-in on fresh installs, preserving existing preferences); the welcome tour is shortened to 4 main steps with a real readiness summary while keeping the illustrated tour accessible anytime.
+
 ## 1.22.2 (2026-12-15)
 
 - **All GitHub Copilot models shown**: Copilot's model menu now lists every picker-enabled chat model on your plan (including newer models such as Gemini 4 and GPT-6.2/6.3 that carry no policy object in Copilot's catalog) and hides deprecated models that are no longer in Copilot's picker.
