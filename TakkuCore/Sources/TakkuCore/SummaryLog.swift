@@ -108,6 +108,8 @@ public enum SummaryLog {
                 "place": profile.runsOnThisMac ? "on this Mac" : "remote",
                 "model": profile.model,
             ]
+            about["agent"] = profile.agentCLI?.rawValue
+            about["reasoning"] = profile.reasoning?.rawValue
             about["error"] = error
             let calls = self.calls.map { call -> [String: Any] in
                 var object: [String: Any] = [

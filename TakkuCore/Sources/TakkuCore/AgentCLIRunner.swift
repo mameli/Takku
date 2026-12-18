@@ -75,7 +75,9 @@ extension AgentCLI {
         public func client(for profile: ProviderProfile) -> ChatClient {
             let model = profile.model.trimmingCharacters(in: .whitespaces)
             let reasoning = profile.reasoning
-            return ChatClient(baseURL: URL(string: cli.baseURL)!, apiKey: nil, model: model.isEmpty ? cli.name : model) { request in
+            return ChatClient(
+                baseURL: URL(string: cli.baseURL)!, apiKey: nil, model: model.isEmpty ? cli.name : model, reasoning: reasoning
+            ) { request in
                 try await complete(request, model: model, reasoning: reasoning)
             }
         }
@@ -129,7 +131,7 @@ extension AgentCLI {
             if cli == .opencode { await deleteLeftoverSessions(executable) }
 
             let started = ContinuousClock.now
-            log("LLM request through \(cli.name), model \(model.isEmpty ? "default" : model), \(input.utf8.count) bytes")
+            log("LLM request through \(cli.name), model \(model.isEmpty ? "default" : model), reasoning \(reasoning?.rawValue ?? "default"), \(input.utf8.count) bytes")
             let result = try await run(
                 executable, cli.arguments(model: model, reasoning: reasoning, folder: place.folder),
                 in: place, input: cli.standardInput(input), timeout: timeout
