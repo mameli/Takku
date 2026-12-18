@@ -11,7 +11,7 @@ import Foundation
 /// deleted after it, Antigravity's goes with the home it ran in), no settings, instructions, MCP
 /// servers, hooks, memories, plugins or skills, no API key from the environment, in an empty folder.
 public enum AgentCLI: String, CaseIterable, Sendable {
-    case codex, copilot, claude, opencode, pi, antigravity
+    case codex, copilot, claude, opencode, pi, mu, antigravity
 
     public var name: String {
         switch self {
@@ -20,6 +20,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         case .claude: "Claude Code"
         case .opencode: "OpenCode"
         case .pi: "Pi"
+        case .mu: "Mu"
         case .antigravity: "Antigravity"
         }
     }
@@ -37,6 +38,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         case .claude: "curl -fsSL https://claude.ai/install.sh | bash"
         case .opencode: "curl -fsSL https://opencode.ai/install | bash"
         case .pi: "npm install -g @earendil-works/pi-coding-agent"
+        case .mu: "brew install mameli/mu/mu"
         case .antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash"
         }
     }
@@ -49,6 +51,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         case .claude: "claude auth login"
         case .opencode: "opencode auth login"
         case .pi: "pi"
+        case .mu: "mu auth login <codex|copilot|openrouter>"
         // It signs in when started with no arguments.
         case .antigravity: "agy"
         }
@@ -63,7 +66,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
     public func profile() -> ProviderProfile {
         let reasoning: ProviderProfile.ReasoningEffort? = switch self {
         case .codex, .antigravity: .low
-        case .claude, .pi: .off
+        case .claude, .pi, .mu: .off
         case .copilot, .opencode: nil
         }
         return ProviderProfile(name: name, baseURL: baseURL, model: "", maxContextTokens: Self.contextTokens, reasoning: reasoning)
@@ -82,16 +85,16 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         }
     }
 
-    /// Whether the agent picks a model when the Profile names none. OpenCode and Pi, apart from
+    /// Whether the agent picks a model when the Profile names none. OpenCode, Pi and Mu, apart from
     /// the user's settings, have no default of their own.
-    public var hasDefaultModel: Bool { self != .opencode && self != .pi }
+    public var hasDefaultModel: Bool { self != .opencode && self != .pi && self != .mu }
 
     /// The models that need no run to list. Claude Code has no list, and its aliases lag behind
     /// (2.1.282 maps haiku to Haiku 4.5): the latest full names, to update when models come out.
     public var fixedModels: [Model]? {
         switch self {
         case .claude: ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].map { Model($0) }
-        case .codex, .copilot, .opencode, .pi, .antigravity: nil
+        case .codex, .copilot, .opencode, .pi, .mu, .antigravity: nil
         }
     }
 
@@ -104,6 +107,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         case .copilot: arguments(model: Self.noModel, reasoning: nil, folder: folder) + ["--log-level", "all"]
         case .opencode: ["models", "--standalone"]
         case .pi: ["--list-models", "--offline"]
+        case .mu: ["--no-config", "models", "--json"]
         case .antigravity: ["models"]
         case .claude: nil
         }
@@ -143,6 +147,9 @@ public enum AgentCLI: String, CaseIterable, Sendable {
                 guard columns.count >= 2, columns[0] != "provider" else { return nil }
                 return Model("\(columns[0])/\(columns[1])")
             }
+        case .mu:
+            let models = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
+            return models.compactMap { ($0["id"] as? String).map { Model($0) } }
         case .copilot:
             // The chat models the user's plan or organisation turned on; auto is the menu's Default.
             let catalog = String(decoding: data, as: UTF8.self).split(separator: "\n").last { $0.contains("fetched model catalog") }
@@ -206,7 +213,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
             return nil
         case .copilot:
             return Self.isCopilotAuto(model) ? [] : all
-        case .claude, .pi:
+        case .claude, .pi, .mu:
             return all
         case .codex:
             let model = model.trimmingCharacters(in: .whitespaces)
@@ -242,7 +249,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         """
 
     /// Whether `systemPrompt` replaces the agent's own.
-    private var replacesSystemPrompt: Bool { self == .claude || self == .opencode || self == .pi || self == .antigravity }
+    private var replacesSystemPrompt: Bool { self == .claude || self == .opencode || self == .pi || self == .mu || self == .antigravity }
 
     /// What goes to the CLI's standard input: Takku's instructions and the request, after being
     /// told to answer with the text alone where the agent's system prompt stays.
@@ -332,6 +339,14 @@ public enum AgentCLI: String, CaseIterable, Sendable {
             if !model.isEmpty { arguments += ["--model", model] }
             if let reasoning { arguments += ["--thinking", reasoning == .off ? "off" : reasoning.rawValue] }
             return arguments
+        case .mu:
+            var arguments = [
+                "--no-tools", "--no-session", "--no-config", "--jsonl",
+                "--system-prompt", Self.systemPrompt,
+            ]
+            if !model.isEmpty { arguments += ["--model", model] }
+            if let reasoning { arguments += ["--reasoning", reasoning == .off ? "off" : reasoning.rawValue] }
+            return arguments
         case .antigravity:
             // Its tools go with Takku's agent (see `prepare`); the denials only back that up: any
             // tool left would ask, and a run that cannot ask is refused it.
@@ -376,7 +391,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         case .antigravity:
             // Its updater would otherwise start in the background, in a home about to go.
             return ["HOME": scratch.appending(path: "home").path, "AGY_CLI_DISABLE_AUTO_UPDATE": "true"]
-        case .codex, .claude:
+        case .codex, .claude, .mu:
             return [:]
         case .copilot:
             return ["COPILOT_HOME": scratch.appending(path: "home").path]
@@ -491,7 +506,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         // Where the user moved an agent's sign-in: without it the CLI would be signed out.
         if ["CODEX_HOME", "PI_CODING_AGENT_DIR"].contains(variable) { return false }
         return variable.hasSuffix("_API_KEY") || variable.hasSuffix("_TOKEN")
-            || ["ANTHROPIC_", "CLAUDE", "OPENCODE_", "CODEX_", "COPILOT_", "PI_", "AWS_", "AZURE_OPENAI_", "AGY_", "ANTIGRAVITY_", "GEMINI_"]
+            || ["ANTHROPIC_", "CLAUDE", "OPENCODE_", "CODEX_", "COPILOT_", "PI_", "MU_", "AWS_", "AZURE_OPENAI_", "AGY_", "ANTIGRAVITY_", "GEMINI_"]
                 .contains { variable.hasPrefix($0) }
     }
 
@@ -534,6 +549,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
             case .claude: Self.readClaude(type, event, into: &outcome)
             case .opencode: Self.readOpenCode(type, event, into: &outcome)
             case .pi: Self.readPi(type, event, into: &outcome)
+            case .mu: Self.readMu(type, event, into: &outcome)
             case .antigravity: Self.readAntigravity(type, event, into: &outcome)
             }
         }
@@ -579,6 +595,24 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         if !text.isEmpty {
             outcome.reply = text
             outcome.failure = nil
+        }
+    }
+
+    private static func readMu(_ type: String, _ event: [String: Any], into outcome: inout Outcome) {
+        switch type {
+        case "text_delta":
+            if let text = event["text"] as? String, !text.isEmpty {
+                outcome.reply = (outcome.reply ?? "") + text
+            }
+        case "tool_call":
+            outcome.toolCalls += 1
+        case "meter":
+            outcome.inputTokens += event["input_tokens"] as? Int ?? 0
+            outcome.outputTokens += event["output_tokens"] as? Int ?? 0
+        case "error":
+            outcome.failure = message(event["message"] as? String) ?? event["code"] as? String ?? "error"
+        default:
+            return
         }
     }
 
@@ -708,6 +742,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         case .claude: ["auth", "status"]
         // Standalone: with its state moved, the background service would clash with the user's.
         case .opencode: ["auth", "list", "--standalone", "--format", "json"]
+        case .mu: ["auth", "status", "--json"]
         // Signed out, it says so and ends; a run would wait a minute for a sign-in in the browser.
         case .antigravity: ["models"]
         case .copilot, .pi: nil
@@ -726,6 +761,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         switch self {
         case .claude: return (object as? [String: Any])?["loggedIn"] as? Bool != false
         case .opencode: return (object as? [Any])?.isEmpty == false
+        case .mu: return (object as? [[String: Any]])?.contains { $0["signed_in"] as? Bool == true } == true
         case .codex, .copilot, .pi, .antigravity: return true
         }
     }

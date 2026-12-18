@@ -153,7 +153,8 @@ extension AgentCLI {
                 let reason = outcome.failure ?? printed ?? "exit \(result.status)"
                 // Not what it printed: that can hold the request's text.
                 log("\(cli.name) failed: \(outcome.failure ?? "exit \(result.status)")")
-                let signIn = ["login", "log in", "sign in", "signed in", "authenticat", "no api key"].contains { reason.localizedCaseInsensitiveContains($0) }
+                let signIn = (cli == .mu && result.status == 3)
+                    || ["login", "log in", "sign in", "signed in", "authenticat", "no api key"].contains { reason.localizedCaseInsensitiveContains($0) }
                 if signIn { throw Failure.notSignedIn(cli) }
                 if AgentCLI.isUnknownOption(reason) { throw Failure.unknownOption(cli, reason) }
                 if outcome.failure != nil || result.status != 0 { throw Failure.failed(cli, reason) }
@@ -321,7 +322,7 @@ extension AgentCLI {
     /// installer: a Mac app does not get the PATH of the user's shell.
     func candidatePaths(home: URL) -> [String] {
         let folders = ["/opt/homebrew/bin", "/usr/local/bin"]
-            + [".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin", ".opencode/bin"].map { home.appending(path: $0).path }
+            + [".local/bin", ".cargo/bin", ".npm-global/bin", ".bun/bin", ".volta/bin", ".opencode/bin"].map { home.appending(path: $0).path }
         // nvm: its default Node first, then the newest.
         let nvm = home.appending(path: ".nvm")
         let installed = ((try? FileManager.default.contentsOfDirectory(atPath: nvm.appending(path: "versions/node").path)) ?? [])
