@@ -4,6 +4,11 @@ What changes in each version of Takku, newest first. **Before you update** lists
 
 Takku was called Steno up to 0.2.1.
 
+## 1.22.4 (2026-12-18)
+
+- **Mu (`mu-harness`) provider support**: added Mu as a coding-agent CLI Provider in *Settings → Summary*, running hermetically with `--no-tools`, `--no-session`, `--no-config`, and `--jsonl`.
+- **Complete Agent CLI logging**: Agent CLI profiles now pass their Reasoning level through to `ChatClient`, include `reasoning` in request logs, and record both `agent` and `reasoning` in the Summary log.
+
 ## 1.22.3 (2026-12-17)
 
 - **Safer Regeneration, note saving, and cleanup**: *Regenerate Summary* never overwrites an existing Summary when *Transcript only* or a deleted Profile is selected; Meeting note updates are now atomic and conflict-aware (preserving symlinks, creation dates, and concurrent edits in Obsidian); automatic cleanup and *Delete audio* only remove recognized audio, caches, and Vault-verified copies of Transcripts and Screenshots.
