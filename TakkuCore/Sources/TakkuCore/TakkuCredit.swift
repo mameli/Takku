@@ -116,6 +116,17 @@ public enum TakkuCredit {
     }
 }
 
+extension TakkuCredit {
+    /// Thrown when the Takku Credit gateway answers HTTP 402 (balance used up).
+    public struct ExhaustedError: LocalizedError, Equatable, Sendable {
+        public init() {}
+
+        public var errorDescription: String? {
+            String(localized: "Your Takku Credit is used up. Add credit in Settings → Summary, then choose Regenerate Summary.")
+        }
+    }
+}
+
 extension ProviderProfile {
     /// The Profile of Takku Credit, waiting for its key.
     public static func takkuCredit() -> ProviderProfile {
@@ -128,5 +139,13 @@ extension ProviderProfile {
     /// Recognised by its address, not by its name, which the user may change.
     public var isTakkuCredit: Bool {
         URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.host()?.lowercased() == TakkuCredit.host
+    }
+
+    /// Maps `TranscriptCore`'s generic HTTP 402 error to the localized Takku Credit message.
+    public func userFacingMessage(for error: any Error) -> String {
+        if isTakkuCredit, case ChatClient.Failure.paymentRequired = error {
+            return TakkuCredit.ExhaustedError().errorDescription ?? error.localizedDescription
+        }
+        return error.localizedDescription
     }
 }

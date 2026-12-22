@@ -538,7 +538,7 @@ struct ProfileEditor: View {
             ])
             status = String(localized: "It works. Reply: \(String(reply.prefix(40)))")
         } catch {
-            status = error.localizedDescription
+            status = profile.userFacingMessage(for: error)
         }
     }
 }

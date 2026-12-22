@@ -95,6 +95,12 @@ struct TakkuCreditTests {
         await #expect(throws: ChatClient.Failure.paymentRequired(message: "No credit left.")) {
             try await other.complete([ChatMessage(role: .user, content: "Hi")])
         }
+
+        let creditProfile = ProviderProfile.takkuCredit()
+        let otherProfile = ProviderProfile(name: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "m", maxContextTokens: 128_000)
+        let error = ChatClient.Failure.paymentRequired(message: "No credit left.")
+        #expect(creditProfile.userFacingMessage(for: error) == "Your Takku Credit is used up. Add credit in Settings → Summary, then choose Regenerate Summary.")
+        #expect(otherProfile.userFacingMessage(for: error) == error.localizedDescription)
     }
 
     @Test("a refused key gives the gateway's message")
