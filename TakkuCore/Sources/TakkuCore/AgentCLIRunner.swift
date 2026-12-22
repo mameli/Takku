@@ -133,7 +133,7 @@ extension AgentCLI {
             let started = ContinuousClock.now
             log("LLM request through \(cli.name), model \(model.isEmpty ? "default" : model), reasoning \(reasoning?.rawValue ?? "default"), \(input.utf8.count) bytes")
             let result = try await run(
-                executable, cli.arguments(model: model, reasoning: reasoning, folder: place.folder),
+                executable, cli.arguments(model: model, reasoning: reasoning, folder: place.folder, timeout: timeout),
                 in: place, input: cli.standardInput(input), timeout: timeout
             )
             let outcome = cli.outcome(ofEvents: result.output)

@@ -709,8 +709,8 @@ struct AgentCLITests {
         {"type":"reasoning_delta","text":"thinking"}
         {"type":"text_delta","text":"## Riassunto\\n"}
         {"type":"text_delta","text":"Fatto."}
-        {"type":"meter","input_tokens":120,"output_tokens":18,"turn":1,"elapsed_ms":420}
-        {"type":"done","finish_reason":"stop"}
+        {"type":"meter","input_tokens":120,"cached_tokens":96,"output_tokens":18,"turn":1,"elapsed_ms":420}
+        {"type":"done","finish_reason":"stop","model":"copilot/gpt-5.6-luna","upstream_model":"gpt-5.6-luna-2026"}
         """
 
     @Test("Mu runs hermetic with --no-tools, --no-session, --no-config and --jsonl, accumulating text deltas")
@@ -718,21 +718,46 @@ struct AgentCLITests {
         let fake = try FakeCLI(.mu, [.init(pattern: "--no-tools*", script: FakeCLI.prints(Self.muReply))])
         let log = SummaryLog.Recorder()
 
-        let reply = try await fake.runner().client(for: Self.muProfile).recording(into: log, as: .single).complete(Self.meeting)
+        let reply = try await fake.runner(timeout: .seconds(900)).client(for: Self.muProfile).recording(into: log, as: .single).complete(Self.meeting)
 
         #expect(reply == "## Riassunto\nFatto.")
         let run = try #require(fake.calls.first)
         for flag in ["--no-tools", "--no-session", "--no-config", "--jsonl"] {
             #expect(run.arguments.contains(flag))
         }
+        #expect(run.value(after: "--timeout") == "900")
+        #expect(!run.arguments.contains("--retries"))
         #expect(run.value(after: "--model") == "copilot/gpt-5.6-luna")
-        #expect(run.value(after: "--reasoning") == "off")
+        #expect(run.value(after: "--reasoning") == "low")
         #expect(run.value(after: "--system-prompt")?.contains("no tools") == true)
         #expect(run.input.hasPrefix("<instructions>\n"))
         let response = try #require(await log.calls.first?.response)
-        let agent = (try JSONSerialization.jsonObject(with: response) as? [String: Any])?["agent"] as? [String: Any]
-        #expect(agent?["usage"] as? String == "120 tokens in, 18 out")
+        let body = try JSONSerialization.jsonObject(with: response) as? [String: Any]
+        let agent = body?["agent"] as? [String: Any]
+        #expect(agent?["model"] as? String == "gpt-5.6-luna-2026")
+        #expect(agent?["usage"] as? String == "120 tokens in (96 cached), 18 out")
         #expect(agent?["tool_calls"] as? Int == 0)
+        let choice = (body?["choices"] as? [[String: Any]])?.first
+        #expect(choice?["finish_reason"] as? String == "stop")
+
+        let truncatedFake = try FakeCLI(.mu, [.init(pattern: "--no-tools*", script: FakeCLI.prints("""
+            {"type":"text_delta","text":"Cut off"}
+            {"type":"done","finish_reason":"length","model":"copilot/gpt-5.6-luna"}
+            """))])
+        await #expect(throws: ChatClient.Failure.truncated) {
+            try await truncatedFake.runner().client(for: Self.muProfile).complete(Self.meeting)
+        }
+
+        let fallbackFake = try FakeCLI(.mu, [.init(pattern: "--no-tools*", script: FakeCLI.prints("""
+            {"type":"text_delta","text":"OK"}
+            {"type":"done","finish_reason":"stop","model":"copilot/gpt-5.6-luna"}
+            """))])
+        let fallbackLog = SummaryLog.Recorder()
+        _ = try await fallbackFake.runner().client(for: Self.muProfile).recording(into: fallbackLog, as: .single).complete(Self.meeting)
+        let fallbackResponse = try #require(await fallbackLog.calls.first?.response)
+        let fallbackBody = try JSONSerialization.jsonObject(with: fallbackResponse) as? [String: Any]
+        #expect((fallbackBody?["agent"] as? [String: Any])?["model"] as? String == "copilot/gpt-5.6-luna")
+        #expect(((fallbackBody?["choices"] as? [[String: Any]])?.first)?["finish_reason"] as? String == "stop")
     }
 
     @Test("Mu maps exit code 3 to notSignedIn and surfaces JSONL errors")
@@ -764,14 +789,16 @@ struct AgentCLITests {
                 [{"provider":"codex","signed_in":true,"auth_type":"oauth"},{"provider":"copilot","signed_in":false,"auth_type":"oauth_copilot"}]
                 """)),
             .init(pattern: "--no-config models --json", script: FakeCLI.prints("""
-                [{"id":"codex/gpt-5.4-mini","provider":"codex","model":"gpt-5.4-mini"},{"id":"copilot/gpt-4.1","provider":"copilot","model":"gpt-4.1"}]
+                [{"id":"codex/gpt-5.4-mini","provider":"codex","model":"gpt-5.4-mini","reasoning_efforts":["none","low","high"]},{"id":"copilot/gemini-4-hydrogen","provider":"copilot","model":"gemini-4-hydrogen","reasoning_efforts":["low","medium","high","xhigh"]},{"id":"copilot/gpt-4.1","provider":"copilot","model":"gpt-4.1"}]
                 """)),
         ])
         #expect(await signedIn.runner().unavailability() == nil)
         let models = await signedIn.runner().models()
-        #expect(models?.map(\.name) == ["codex/gpt-5.4-mini", "copilot/gpt-4.1"])
+        #expect(models?.map(\.name) == ["codex/gpt-5.4-mini", "copilot/gemini-4-hydrogen", "copilot/gpt-4.1"])
         #expect(!AgentCLI.mu.hasDefaultModel)
-        #expect(AgentCLI.mu.reasoningLevels(for: "codex/gpt-5.4-mini", in: models) == ProviderProfile.ReasoningEffort.allCases)
+        #expect(AgentCLI.mu.reasoningLevels(for: "codex/gpt-5.4-mini", in: models) == [.off, .low, .high])
+        #expect(AgentCLI.mu.reasoningLevels(for: "copilot/gemini-4-hydrogen", in: models) == [.low, .medium, .high])
+        #expect(AgentCLI.mu.reasoningLevels(for: "copilot/gpt-4.1", in: models) == ProviderProfile.ReasoningEffort.allCases)
         await #expect(throws: AgentCLI.Failure.noModel(.mu)) {
             try await signedIn.runner().client(for: AgentCLI.mu.profile()).complete(Self.meeting)
         }
@@ -1119,7 +1146,7 @@ struct AgentCLITests {
         #expect(AgentCLI.copilot.reasoningLevels(for: "gpt-6-luna", in: models) == ProviderProfile.ReasoningEffort.allCases)
     }
 
-    @Test("new Profiles are light on the plan: Codex and Antigravity Low, Claude Code and Pi Off, Copilot and OpenCode the agent's own", arguments: AgentCLI.allCases)
+    @Test("new Profiles are light on the plan: Codex, Antigravity and Mu Low, Claude Code and Pi Off, Copilot and OpenCode the agent's own", arguments: AgentCLI.allCases)
     func newProfile(cli: AgentCLI) {
         let profile = cli.profile()
 
@@ -1127,7 +1154,7 @@ struct AgentCLITests {
         #expect(!profile.runsOnThisMac)
         #expect(profile.model.isEmpty)
         #expect(profile.maxContextTokens == 128_000)
-        #expect(profile.reasoning == [AgentCLI.codex: .low, .claude: .off, .pi: .off, .mu: .off, .antigravity: .low][cli])
+        #expect(profile.reasoning == [AgentCLI.codex: .low, .claude: .off, .pi: .off, .mu: .low, .antigravity: .low][cli])
     }
 
     /// The process the fake CLI's run is, once it started.
