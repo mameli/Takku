@@ -4,6 +4,13 @@ What changes in each version of Takku, newest first. **Before you update** lists
 
 Takku was called Steno up to 0.2.1.
 
+## 1.22.5 (2026-12-22)
+
+- **Mu (`mu-harness`) 0.1.9 integration**: new Mu profiles default to *Low* reasoning (preventing errors on models that reject `"none"`), Takku reads per-model `reasoning_efforts` from `mu models --json`, forwards `--timeout` while keeping Mu's default retries for long meetings, logs `cached_tokens` and the resolved/upstream `model`, forwards `done.finish_reason` so truncated summaries report an error instead of silently finishing, and simplifies the sign-in hint to `mu auth login <provider>`.
+- **FluidAudio 0.18.8**: Cohere Transcribe 2.0 cross-attention cache (`v5`) and INT8 Nano decoder (existing `v3` downloads keep working via automatic fallback), lower alignment memory footprint, faster Parakeet Unified decoding with tail punctuation fixes, and fewer false custom-vocabulary insertions.
+- **Sparkle 2.11.0**: security fixes for package-based updates, sandboxed update paths, and user-initiated links, plus app activation when checking for updates from the menu bar.
+- **WhisperKit 1.2.0**: improved transcription accuracy with fewer silence hallucinations (`noSpeechProb`), fixes for dropped speech and clips ≤ 1 s, explicit error if every VAD chunk fails, capped Core ML prediction queue, and ~40% faster token sampling.
+
 ## 1.22.4 (2026-12-18)
 
 - **Mu (`mu-harness`) provider support**: added Mu as a coding-agent CLI Provider in *Settings → Summary*, running hermetically with `--no-tools`, `--no-session`, `--no-config`, and `--jsonl`.

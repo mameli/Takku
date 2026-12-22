@@ -238,7 +238,7 @@
 			repositoryURL = "https://github.com/argmaxinc/WhisperKit";
 			requirement = {
 				kind = upToNextMinorVersion;
-				minimumVersion = 1.1.1;
+				minimumVersion = 1.2.0;
 			};
 		};
 		A10000000000000000000026 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
@@ -246,7 +246,7 @@
 			repositoryURL = "https://github.com/FluidInference/FluidAudio";
 			requirement = {
 				kind = upToNextMinorVersion;
-				minimumVersion = 0.18.7;
+				minimumVersion = 0.18.8;
 			};
 		};
 		A10000000000000000000029 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */ = {
@@ -262,7 +262,7 @@
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
 			requirement = {
 				kind = upToNextMinorVersion;
-				minimumVersion = 2.10.0;
+				minimumVersion = 2.11.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
