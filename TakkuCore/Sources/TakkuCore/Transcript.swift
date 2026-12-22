@@ -114,8 +114,7 @@ public struct Transcript: Sendable {
     }
 
     private static func replacingVariants(in paragraphs: [Paragraph], vocabulary: Vocabulary) -> [Paragraph] {
-        let replaceVariants = vocabulary.variantReplacer()
-        return paragraphs.map { $0.with(text: replaceVariants($0.text), name: $0.name) }
+        paragraphs.map { $0.with(text: vocabulary.correct($0.text), name: $0.name) }
     }
 
     private init(paragraphs: [Paragraph], screenshots: [Screenshot]) {

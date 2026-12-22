@@ -38,6 +38,15 @@
       }
     },
     {
+      "identity" : "transcriptcore",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/mameli/TranscriptCore.git",
+      "state" : {
+        "revision" : "bb3c92b753f1a6c096c1f8623d9c53208c68bddf",
+        "version" : "0.1.0"
+      }
+    },
+    {
       "identity" : "whisperkit",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/argmaxinc/WhisperKit",

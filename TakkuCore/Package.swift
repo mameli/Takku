@@ -7,8 +7,11 @@ let package = Package(
     products: [
         .library(name: "TakkuCore", targets: ["TakkuCore"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/mameli/TranscriptCore.git", from: "0.1.0"),
+    ],
     targets: [
-        .target(name: "TakkuCore"),
+        .target(name: "TakkuCore", dependencies: ["TranscriptCore"]),
         .testTarget(name: "TakkuCoreTests", dependencies: ["TakkuCore"]),
     ]
 )

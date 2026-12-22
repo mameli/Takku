@@ -97,7 +97,8 @@ struct ChatClientRetryTests {
     func refused(status: Int) async {
         let transport = FlakyTransport { _ in .status(status) }
 
-        await #expect(throws: ChatClient.Failure.http(status: status, message: "busy")) {
+        let expected: ChatClient.Failure = status == 402 ? .paymentRequired(message: "busy") : .http(status: status, message: "busy")
+        await #expect(throws: expected) {
             try await client(transport).complete(messages)
         }
         #expect(transport.requests == 1)
@@ -137,7 +138,7 @@ struct ChatClientRetryTests {
     func stoppedWhileWaiting() async {
         let transport = FlakyTransport { _ in .status(503) }
         let client = ChatClient(baseURL: URL(string: "https://x.example/v1")!, apiKey: nil, model: "m", transport: transport.send)
-            .retrying(sleep: { _ in throw CancellationError() })
+            .retrying(after: ChatClient.retryWaits, sleep: { _ in throw CancellationError() })
 
         await #expect(throws: CancellationError.self) { try await client.complete(messages) }
         #expect(transport.requests == 1)
