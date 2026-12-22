@@ -4,6 +4,11 @@ What changes in each version of Takku, newest first. **Before you update** lists
 
 Takku was called Steno up to 0.2.1.
 
+## 1.22.6 (2026-12-22)
+
+- **Shared `TranscriptCore` 0.1.1**: extracted `AgentCLI`, `AgentCLIRunner`, `ChatClient`, `ExtraParameters`, `ProviderEndpoint`, `ReasoningEffort`, `Error.logCode`, `LogRedaction`, and `Vocabulary` into the shared `TranscriptCore` package while keeping Takku's batch defaults (`RetryPolicy.batch`, 15-minute agent timeout, and Mu's default retries for long meetings).
+- **Localized `TranscriptCore` errors and labels**: mapped provider, agent CLI, and extra-parameter errors and Reasoning labels back to Takku's string catalog across all 5 languages (`en`, `it`, `de`, `fr`, `es`), including localized HTTP 402 handling for both Takku Credit (exhausted balance) and third-party providers.
+
 ## 1.22.5 (2026-12-22)
 
 - **Mu (`mu-harness`) 0.1.9 integration**: new Mu profiles default to *Low* reasoning (preventing errors on models that reject `"none"`), Takku reads per-model `reasoning_efforts` from `mu models --json`, forwards `--timeout` while keeping Mu's default retries for long meetings, logs `cached_tokens` and the resolved/upstream `model`, forwards `done.finish_reason` so truncated summaries report an error instead of silently finishing, and simplifies the sign-in hint to `mu auth login <provider>`.
