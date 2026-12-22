@@ -1,13 +1,13 @@
 {
-  "originHash" : "4ab92eb3b09180a57852dc07443fb28e4eda4519b654aa2cf309ab41a5f7fd9b",
+  "originHash" : "2771bcc5d12c8440b20b8b3441d8295af27d5a86b4086a1762708188e3c73d97",
   "pins" : [
     {
       "identity" : "transcriptcore",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/mameli/TranscriptCore.git",
       "state" : {
-        "revision" : "bb3c92b753f1a6c096c1f8623d9c53208c68bddf",
-        "version" : "0.1.0"
+        "revision" : "a94d333e9b1984cd37fbe6ef85eebf6c24a1d79d",
+        "version" : "0.1.1"
       }
     }
   ],

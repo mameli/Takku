@@ -48,4 +48,31 @@ struct TranscriptCoreIntegrationTests {
         #expect(profile.userFacingMessage(for: ChatClient.Failure.localServerNotRunning(address: "localhost:11434", port: 11434)).contains("Takku does not install"))
         #expect(ReasoningEffort.off.localizedDisplayName == "Off")
     }
+
+    @Test("Takku keeps Mu default retries for long meetings")
+    func muKeepsDefaultRetries() async throws {
+        let fake = try FakeCLI(.mu, [.init(pattern: "--no-tools*", script: FakeCLI.prints(#"""
+            {"type":"text_delta","text":"OK"}
+            {"type":"done","finish_reason":"stop","model":"copilot/gpt-5.6-luna"}
+            """#))])
+        var profile = AgentCLI.mu.profile()
+        profile.model = "copilot/gpt-5.6-luna"
+        let reply = try await fake.runner().client(for: profile).complete([
+            ChatMessage(role: .system, content: "Summarise."),
+            ChatMessage(role: .user, content: "Ciao."),
+        ])
+        #expect(reply == "OK")
+        let run = try #require(fake.calls.first)
+        #expect(!run.arguments.contains("--retries"))
+        #expect(run.value(after: "--timeout") == "30")
+
+        let executable = fake.executable
+        _ = try await AgentCLI.Runner(.mu, locate: { executable }).client(for: profile).complete([
+            ChatMessage(role: .system, content: "Summarise."),
+            ChatMessage(role: .user, content: "Ciao."),
+        ])
+        let defaultRun = try #require(fake.calls.last)
+        #expect(!defaultRun.arguments.contains("--retries"))
+        #expect(defaultRun.value(after: "--timeout") == "900")
+    }
 }

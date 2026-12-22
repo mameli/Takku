@@ -79,7 +79,7 @@ extension ChatClient.Failure {
             if isTakkuCredit {
                 String(localized: "Your Takku Credit is used up. Add credit in Settings → Summary, then choose Regenerate Summary.")
             } else {
-                String(localized: "The provider answered with error 402: \(message)")
+                String(localized: "The provider answered with error \(402): \(message)")
             }
         case .localServerNotRunning(let address, 11434):
             String(localized: "Nothing answers at \(address): Ollama is not open. Ollama is a separate app that Takku does not install: get it from ollama.com, open it, then try again.")
