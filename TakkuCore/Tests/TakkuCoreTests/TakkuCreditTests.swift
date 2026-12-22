@@ -100,7 +100,7 @@ struct TakkuCreditTests {
         let otherProfile = ProviderProfile(name: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "m", maxContextTokens: 128_000)
         let error = ChatClient.Failure.paymentRequired(message: "No credit left.")
         #expect(creditProfile.userFacingMessage(for: error) == "Your Takku Credit is used up. Add credit in Settings → Summary, then choose Regenerate Summary.")
-        #expect(otherProfile.userFacingMessage(for: error) == error.localizedDescription)
+        #expect(otherProfile.userFacingMessage(for: error) == "The provider answered with error 402: No credit left.")
     }
 
     @Test("a refused key gives the gateway's message")

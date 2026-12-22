@@ -329,7 +329,7 @@ struct SummarySetup: View {
             self.key = ""
             problem = nil
         } catch {
-            problem = String(localized: "The key was not accepted: \(error.localizedDescription)")
+            problem = String(localized: "The key was not accepted: \(ProviderProfile.takkuCredit().userFacingMessage(for: error))")
         }
     }
 

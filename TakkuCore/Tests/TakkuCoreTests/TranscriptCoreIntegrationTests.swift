@@ -37,4 +37,15 @@ struct TranscriptCoreIntegrationTests {
         let body = try #require(JSONSerialization.jsonObject(with: response) as? [String: Any])
         #expect((body["agent"] as? [String: Any])?["usage"] as? String == "10 tokens in, 2 out")
     }
+
+    @Test("TranscriptCore errors and reasoning labels map to Takku's string catalog")
+    func localizationMapping() {
+        let profile = ProviderProfile(name: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "m", maxContextTokens: 128_000)
+        #expect(profile.userFacingMessage(for: ExtraParameters.Problem.reserved("model")) == #"Extra parameters: "model" is set by Takku and cannot be replaced."#)
+        #expect(profile.userFacingMessage(for: AgentCLI.Failure.noModel(.opencode)) == "OpenCode needs a model: choose one in its Profile in Settings → Summary.")
+        #expect(profile.userFacingMessage(for: AgentCLI.Failure.unknownOption(.codex, "bad flag")) == "Codex does not know an option Takku uses (bad flag): update Codex and Takku, then try again.")
+        #expect(profile.userFacingMessage(for: ChatClient.Failure.http(status: 400, message: "use xhigh", reasoning: .high, hasExtraParameters: true)) == "The provider answered with error 400: use xhigh. The Profile sets Reasoning: High and Extra parameters.")
+        #expect(profile.userFacingMessage(for: ChatClient.Failure.localServerNotRunning(address: "localhost:11434", port: 11434)).contains("Takku does not install"))
+        #expect(ReasoningEffort.off.localizedDisplayName == "Off")
+    }
 }
