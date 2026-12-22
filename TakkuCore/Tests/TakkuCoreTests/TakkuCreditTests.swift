@@ -82,17 +82,25 @@ struct TakkuCreditTests {
         #expect(TakkuCredit.Balance(micros: 1, packs: [five]).recommendedPack == five)
     }
 
-    @Test("credit used up says what to do; a 402 from another provider is its own message")
+    @Test("a 402 from Takku Credit or another provider maps to paymentRequired")
     func noCredit() async {
         let body = #"{"error":{"message":"No credit left.","type":"takku_gateway","code":"insufficient_credit"}}"#
         let gateway = Gateway(status: 402, body: body)
         let credit = ChatClient(baseURL: URL(string: TakkuCredit.baseURL)!, apiKey: "tk_x", model: TakkuCredit.model, transport: gateway.transport)
-        await #expect(throws: ChatClient.Failure.noCredit) { try await credit.complete([ChatMessage(role: .user, content: "Hi")]) }
+        await #expect(throws: ChatClient.Failure.paymentRequired(message: "No credit left.")) {
+            try await credit.complete([ChatMessage(role: .user, content: "Hi")])
+        }
 
         let other = ChatClient(baseURL: URL(string: "https://openrouter.ai/api/v1")!, apiKey: "sk", model: "m", transport: gateway.transport)
-        await #expect(throws: ChatClient.Failure.http(status: 402, message: "No credit left.")) {
+        await #expect(throws: ChatClient.Failure.paymentRequired(message: "No credit left.")) {
             try await other.complete([ChatMessage(role: .user, content: "Hi")])
         }
+
+        let creditProfile = ProviderProfile.takkuCredit()
+        let otherProfile = ProviderProfile(name: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "m", maxContextTokens: 128_000)
+        let error = ChatClient.Failure.paymentRequired(message: "No credit left.")
+        #expect(creditProfile.userFacingMessage(for: error) == "Your Takku Credit is used up. Add credit in Settings → Summary, then choose Regenerate Summary.")
+        #expect(otherProfile.userFacingMessage(for: error) == "The provider answered with error 402: No credit left.")
     }
 
     @Test("a refused key gives the gateway's message")

@@ -249,7 +249,7 @@ struct ProfileEditor: View {
             Picker("Reasoning", selection: $profile.reasoning) {
                 Text("Model default").tag(ProviderProfile.ReasoningEffort?.none)
                 ForEach(levels, id: \.self) { effort in
-                    Text(effort.displayName).tag(ProviderProfile.ReasoningEffort?.some(effort))
+                    Text(effort.localizedDisplayName).tag(ProviderProfile.ReasoningEffort?.some(effort))
                 }
             }
             .disabled(levels.isEmpty)
@@ -406,7 +406,7 @@ struct ProfileEditor: View {
             Picker("Reasoning", selection: $profile.reasoning) {
                 Text("Model default").tag(ProviderProfile.ReasoningEffort?.none)
                 ForEach(ProviderProfile.ReasoningEffort.allCases, id: \.self) { effort in
-                    Text(effort.displayName).tag(ProviderProfile.ReasoningEffort?.some(effort))
+                    Text(effort.localizedDisplayName).tag(ProviderProfile.ReasoningEffort?.some(effort))
                 }
             }
             LabeledContent("Extra parameters") {
@@ -442,7 +442,7 @@ struct ProfileEditor: View {
             profile.extraParameters = try ExtraParameters.parse(extraParameters, api: profile.api).isEmpty ? nil : extraParameters
             extraParametersProblem = nil
         } catch {
-            extraParametersProblem = error.localizedDescription
+            extraParametersProblem = profile.userFacingMessage(for: error)
         }
     }
 
@@ -483,7 +483,7 @@ struct ProfileEditor: View {
             creditProblem = nil
         } catch {
             credit = nil
-            creditProblem = String(localized: "Could not read the credit: \(error.localizedDescription)")
+            creditProblem = String(localized: "Could not read the credit: \(profile.userFacingMessage(for: error))")
         }
     }
 
@@ -498,7 +498,7 @@ struct ProfileEditor: View {
         // Looked up again: the user may have installed it elsewhere meanwhile.
         let executable = await cli.executable(refresh: true)
         guard let executable else {
-            cliProblem = AgentCLI.Failure.notInstalled(cli).localizedDescription
+            cliProblem = AgentCLI.Failure.notInstalled(cli).localizedMessage
             cliInstall = nil
             agentModels = nil
             return
@@ -511,8 +511,8 @@ struct ProfileEditor: View {
 
         let problem = await problemTask
         let version = await versionTask
-        let changed = problem?.localizedDescription != cliProblem
-        cliProblem = problem?.localizedDescription
+        let changed = problem?.localizedMessage != cliProblem
+        cliProblem = problem?.localizedMessage
         cliInstall = (path: (executable.path as NSString).abbreviatingWithTildeInPath, version: version)
 
         if let fixed = cli.fixedModels {
@@ -538,7 +538,7 @@ struct ProfileEditor: View {
             ])
             status = String(localized: "It works. Reply: \(String(reply.prefix(40)))")
         } catch {
-            status = error.localizedDescription
+            status = profile.userFacingMessage(for: error)
         }
     }
 }

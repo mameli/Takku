@@ -981,8 +981,9 @@ final class MeetingProcessor {
                 title, log
             )
         } catch {
-            logger.error("Summary not generated after \(secondsSince(started), privacy: .public): \(error.localizedDescription, privacy: .private)")
-            return (.failed(reason: error.localizedDescription), nil, log)
+            let reason = profile.userFacingMessage(for: error)
+            logger.error("Summary not generated after \(secondsSince(started), privacy: .public): \(reason, privacy: .private)")
+            return (.failed(reason: reason), nil, log)
         }
     }
 

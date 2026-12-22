@@ -191,14 +191,14 @@ struct ChatClientTests {
 
     @Test("a refused request says what the Profile adds to it, not the Profile's name or the parameters", arguments: [
         (400, ProviderProfile.ReasoningEffort.high, #"{"x":1}"#,
-         "The provider answered with error 400: use xhigh. The Profile sets Reasoning: High and Extra parameters."),
-        (422, .off, "", "The provider answered with error 422: use xhigh. The Profile sets Reasoning: Off."),
-        (400, nil, #"{"x":1}"#, "The provider answered with error 400: use xhigh. The Profile sets Extra parameters."),
+         "The provider answered with error 400: use xhigh. The profile sets Reasoning: High and Extra parameters."),
+        (422, .off, "", "The provider answered with error 422: use xhigh. The profile sets Reasoning: Off."),
+        (400, nil, #"{"x":1}"#, "The provider answered with error 400: use xhigh. The profile sets Extra parameters."),
         (400, nil, "", "The provider answered with error 400: use xhigh"),
         // Not a refusal of what was sent: nothing added.
         (401, .high, #"{"x":1}"#, "The provider answered with error 401: use xhigh"),
         // The Extra parameters replaced the menu's level: it was not sent, so it is not named.
-        (400, .high, #"{"reasoning_effort":"banana"}"#, "The provider answered with error 400: use xhigh. The Profile sets Extra parameters."),
+        (400, .high, #"{"reasoning_effort":"banana"}"#, "The provider answered with error 400: use xhigh. The profile sets Extra parameters."),
     ] as [(Int, ProviderProfile.ReasoningEffort?, String, String)])
     func refusedWithProfileSettings(status: Int, effort: ProviderProfile.ReasoningEffort?, extra: String, expected: String) async {
         let stub = StubTransport(status: status, body: #"{"error":{"message":"use xhigh"}}"#)
@@ -312,7 +312,7 @@ struct ChatClientTests {
     @Test("after a message cut short, what the Profile sets follows the ellipsis without a full stop")
     func cutMessageWithProfileSettings() {
         let failure = ChatClient.Failure.http(status: 400, message: "Input should be 'none'…", reasoning: .high)
-        #expect(failure.localizedDescription == "The provider answered with error 400: Input should be 'none'… The Profile sets Reasoning: High.")
+        #expect(failure.localizedDescription == "The provider answered with error 400: Input should be 'none'… The profile sets Reasoning: High.")
     }
 
     @Test("on OpenRouter, a reasoning object in the Extra parameters replaces the menu's level, which is not named")

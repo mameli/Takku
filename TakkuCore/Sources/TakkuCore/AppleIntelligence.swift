@@ -22,11 +22,7 @@ public enum AppleIntelligence {
     /// What a Chat Completions request asks: the system messages as the model's instructions, the
     /// others as the prompt, in order.
     public static func conversation(fromRequestBody body: Data) throws -> (instructions: String, prompt: String) {
-        struct Request: Decodable { let messages: [ChatMessage] }
-        let messages = try JSONDecoder().decode(Request.self, from: body).messages
-        let instructions = messages.filter { $0.role == .system }.map(\.content).joined(separator: "\n\n")
-        let prompt = messages.filter { $0.role != .system }.map(\.content).joined(separator: "\n\n")
-        return (instructions, prompt)
+        try AgentCLI.conversation(fromRequestBody: body)
     }
 
     /// The model's Markdown, fixed where it stumbles: it repeats the list marker of a nested

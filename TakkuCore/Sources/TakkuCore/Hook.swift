@@ -20,9 +20,7 @@ public enum Hook {
     /// Homebrew's folders first, as in the Terminal: an app started from the Dock or at login
     /// gets only the system ones, and the script would not find what the user installed.
     public static func path(adding current: String?) -> String {
-        let existing = current.map { $0.split(separator: ":").map(String.init) } ?? []
-        let added = ["/opt/homebrew/bin", "/usr/local/bin"].filter { !existing.contains($0) }
-        return (added + existing).joined(separator: ":")
+        AgentCLI.path(adding: current)
     }
 
     /// The command that runs the Hook again from the Terminal, every part quoted for the shell.

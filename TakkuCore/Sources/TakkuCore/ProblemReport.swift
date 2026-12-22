@@ -1,13 +1,5 @@
 import Foundation
-
-extension Error {
-    /// What a log may say of an error without quoting it: "NSCocoaErrorDomain 260". The text of an
-    /// error holds file names (a note's), hosts and paths, and the log goes in a file made for a public issue.
-    public var logCode: String {
-        let error = self as NSError
-        return "\(error.domain) \(error.code)"
-    }
-}
+import TranscriptCore
 
 /// What *Report a problem…* says about Takku and the Mac: filled in the GitHub bug form
 /// (`.github/ISSUE_TEMPLATE/bug_report.yml`, fields by id) and written at the top of the report
@@ -45,13 +37,9 @@ public struct ProblemReport: Equatable, Sendable {
         return components.url!
     }
 
-    /// A second layer behind the log calls: an address or a path that one of them left public (an error
-    /// that quotes the Profile's address, a file error that names the note) does not go in a file made
-    /// to be attached to a public issue. A path hides the rest of its line, which may be the note's name.
+    /// A second layer behind the log calls: masks URLs and paths in logs attached to a public issue.
     public static func redacted(logs: String) -> String {
-        logs.replacing(/https?:\/\/[^\s"'<>)]+/, with: "<address>")
-            .replacing(/file:\/\/[^\s"'<>)]*/, with: "<path>")
-            .replacing(/\/(?:Users|Volumes|private|var|tmp|Library)\/[^\n]*/, with: "<path>")
+        LogRedaction.redact(logs)
     }
 
     public func text(logs: String) -> String {
